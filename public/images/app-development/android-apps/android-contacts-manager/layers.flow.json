@@ -1,0 +1,35 @@
+{
+  "steps": [
+    {
+      "from": "AddNewContactActivity",
+      "to": "MyViewModel",
+      "type": "request"
+    },
+    {
+      "from": "MyViewModel",
+      "to": "Repository",
+      "type": "request"
+    },
+    {
+      "from": "Repository",
+      "to": "ContactDAO",
+      "type": "request"
+    },
+    {
+      "from": "ContactDAO",
+      "to": "contacts_db",
+      "type": "request"
+    },
+    {
+      "from": "contacts_db",
+      "to": "ContactDAO",
+      "type": "data"
+    },
+    {
+      "from": "ContactDAO",
+      "to": "MainActivity",
+      "label": "LiveData<List<Contacts>>",
+      "type": "data"
+    }
+  ]
+}

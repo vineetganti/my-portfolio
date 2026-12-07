@@ -1,0 +1,587 @@
+---
+title: "Journal: Firebase sign-up and a photo feed, a project that refused every save, and one entry shown three times"
+description: "Part 10 of Android, one app at a time. A Java app where you sign up with Firebase Authentication and post a photo, a title and your thoughts to a shared feed, with the text in Cloud Firestore and the photo in Cloud Storage. Run on an Android 17 emulator, sign-up worked but every failure was silent, the real Firebase project refused every read and upload, and against the Firebase emulators one saved entry came back once, twice, then three times."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 10
+tags: ["Android", "Java", "Firebase", "Firestore", "Firebase Auth"]
+---
+
+This app is a small shared journal. You create an account with an email and a password, log in, and land on a feed of entries. Each entry is a photo from your gallery, a title and a paragraph of thoughts, and everyone who signs in sees everyone's entries. It's the first app in this series with a backend I didn't write: **Firebase**. Firebase Authentication keeps the accounts, Cloud Firestore keeps the text of each entry, and Cloud Storage keeps the photos.
+
+I started learning Android on Udemy, and I built this app while following **Abbass Masri's Android course (Master Coding)** there. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/JournalApp](https://github.com/vineetganti/JournalApp). Its readme is a 47 KB walkthrough I wrote as I learned. Running the app confirmed most of the pitfalls the readme lists. It also showed that the brace bug the readme warns about isn't a bug, and that the "good" `finish()` after a save is half of a duplicate-entry problem.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** four screens. `MainActivity` logs you in and `SignUpActivity` creates an account, both with Firebase Authentication. `JournalListActivity` reads the `Journal` collection from Firestore in `onStart` and shows it in a `RecyclerView`, with Glide loading the photos. `AddJournalActivity` uploads the photo to Storage, asks for its download URL, and adds a `Journal` document to Firestore.
+- **The real project:** ✅ sign-up and sign-in worked. ✅ Every read of the feed came back `PERMISSION_DENIED`, and every photo upload came back HTTP 403, so nothing could be saved or listed. The rest of the data flow was run against the Firebase Local Emulator Suite on the development machine.
+- **Every failure was silent:** ✅ a wrong password, a 3-character password and an email already in use all did nothing on screen; the reason was only in the log. ✅ After a successful sign-up, the app stayed on the filled-in form.
+- **Against the emulators:** ✅ a saved entry showed no author name, because the username is never stored. ✅ Coming back to the feed showed the same entry once, then twice, then three times.
+- **Also ✅:** the menu with Sign Out never appears, a rotation loses the picked photo, and in landscape Save Post sits on the same line as the Thoughts field.
+- **Readme corrections:** the "brace bug" compiles (✅ `BUILD SUCCESSFUL`); the `finish()` after a save comes after starting a second feed screen, so the old feed stays underneath; and the duplicates grow by one copy per return, not just "twice".
+- **The fix:** a failure listener on every Firebase call with the message on screen, the username saved with `updateProfile`, the feed cleared before each reload, a toolbar for the menu, the photo kept across a rotation, a scrolling add screen, and screens that don't pile up. ✅ Messages on screen for each failure on both backends, the name on each entry, no duplicates, and Sign Out.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. **Journal** (this post): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb`, read the screen with `uiautomator dump`, and read the errors with `adb logcat`.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The app talks to my Firebase project, which `app/google-services.json` names. On that project I made one test account, with the made-up address `journal-blog-test@example.com`. The project refused every Firestore read and every Storage upload, so for the rest I ran the **Firebase Local Emulator Suite** (firebase-tools 15.38.1) on the development machine. Its accounts (`writer@example.com` and `fixed@example.com`) existed only there. Project ids and keys are left out of every log here.
+
+Four builds were run:
+- the original, against the real project;
+- the original plus a local-only class that points it at the emulators;
+- the fix plus the same class, against the emulators;
+- the fix, against the real project.
+
+The fixes and that class were made on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: a journal everyone can read
+
+The readme's elevator pitch: you add "a picture from their gallery, a title, and a paragraph of thoughts — which is saved to the cloud and shown to everyone." There's no server code in the repo. Firebase is the server, and the app talks to it through Google's client libraries.
+
+<Callout type="analogy" title="The readme's small town, as it actually ran">
+
+The readme pictures the app as a small town. The screens are buildings, Intents are the roads between them, and Firebase is the town's shared infrastructure: Authentication is "the front-gate security guard who checks IDs", Firestore is "the public library where everyone's written entries are filed as index cards", and Storage is "the warehouse where the big, bulky items (photos) are kept". In the run, the guard let people in but never said why he turned someone away. In the real town, the library and the warehouse were locked. In a copy of the town on my own machine they were open, and the librarian filed one card and then handed it back once, twice, then three times.
+
+</Callout>
+
+## Setup
+
+The commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). ✅ The build finished with `BUILD SUCCESSFUL in 1m 2s`. The app uses the Firebase BoM 34.14.0 for Analytics, Firestore, Auth and Storage, and Glide 4.15.1, with `minSdk` 24 and `targetSdk` 36. The `com.google.gms.google-services` Gradle plugin reads `app/google-services.json`, which ties the app to one Firebase project. To run it on your own project, create one in the Firebase console, add an Android app with the package name `com.vineetganti.journalapp`, and replace that file; or use the emulators, as in [Reproduce this yourself](#reproduce-this-yourself).
+
+## The ideas, shown on this app
+
+### Four screens, one Firebase client each
+
+The readme draws the wiring: "every screen asks Firebase for a shared **singleton** instance directly." `FirebaseAuth.getInstance()`, `FirebaseFirestore.getInstance()` and `FirebaseStorage.getInstance()` return the same object wherever they're called, so there's no dependency injection here, unlike Hilt in [part 9](/blog/android-paging). Every call to Firebase goes over the network, so none of them returns its answer. Each returns a `Task`, and you attach listeners that run later. The readme's key idea: "everything is asynchronous."
+
+### Signing up: an account, and a username that goes nowhere
+
+```java title="SignUpActivity.java (shortened)"
+firebaseAuth.createUserWithEmailAndPassword(email, pass)
+        .addOnCompleteListener(new OnCompleteListener<AuthResult>() {
+            @Override
+            public void onComplete(@NonNull Task<AuthResult> task) {
+                if (task.isSuccessful()) {
+                    // The user is created successfully!
+                    Toast.makeText(SignUpActivity.this,
+                            "Account is Created Successfully", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+```
+
+`createUserWithEmailAndPassword` makes the account and signs it in. The form also asks for a username, but `username` isn't used anywhere in this method, so the account never gets a name. Nothing happens if `task.isSuccessful()` is false, and nothing moves to another screen if it's true.
+
+Logging in is the same shape: `signInWithEmailAndPassword(email, pwd)` with only a success listener, which starts `JournalListActivity`.
+
+### Saving an entry: Storage, then a URL, then Firestore
+
+```java title="AddJournalActivity.java, SaveJournal (shortened, with lambdas in place of the anonymous classes)"
+final StorageReference filePath = storageReference.
+        child("journal_images")
+        .child("my_image_"+ Timestamp.now().getSeconds());
+
+filePath.putFile(imageUri)
+        .addOnSuccessListener(taskSnapshot -> {
+            filePath.getDownloadUrl().addOnSuccessListener(uri -> {
+                Journal journal = new Journal();
+                journal.setTitle(title);
+                journal.setThoughts(thoughts);
+                journal.setImageUrl(uri.toString());
+                journal.setTimeAdded(new Timestamp(new Date()));
+                journal.setUserName(currentUserName);
+                journal.setUserId(currentUserId);
+
+                collectionReference.add(journal)
+                        .addOnSuccessListener(documentReference -> {
+                            progressBar.setVisibility(View.INVISIBLE);
+                            Intent i = new Intent(AddJournalActivity.this, JournalListActivity.class);
+                            startActivity(i);
+                            finish();
+                        }).addOnFailureListener(e -> Toast.makeText(AddJournalActivity.this,
+                                "Failed : "+e.getMessage(), Toast.LENGTH_SHORT).show());
+            });
+        }).addOnFailureListener(e -> {
+            progressBar.setVisibility(View.INVISIBLE);
+            Toast.makeText(AddJournalActivity.this, "Failed !!!!", Toast.LENGTH_SHORT).show();
+        });
+```
+
+A photo is too big for a Firestore document, so the photo goes to Storage and the document keeps its URL: the readme's "paper slip" telling you which shelf the photo is on. That takes three calls in a row, each started from the previous one's success listener. The readme calls it the "callback pyramid".
+
+![One save, three calls, and what a failure shows. Save Post first uploads the photo to Storage as journal_images/my_image_ followed by the time in seconds, then asks Storage for the photo's download URL, then adds a Journal document with the title, thoughts, URL, user id, user name and time to the Journal collection in Firestore, and finally returns to the list. In the original, a failed upload shows the toast Failed !!!!; the download URL step has no failure listener, so the spinner would keep spinning; a failed add shows Failed : and the message but leaves the spinner spinning; and success starts a second list screen before finishing. After the fix, every failure goes to one saveFailed method that stops the spinner, enables Save again and shows Couldn't save: with the message, and success just finishes, back to the list underneath.](/images/app-development/android-apps/android-journal/save-flow.svg)
+
+The photo itself comes from `registerForActivityResult(new ActivityResultContracts.GetContent(), ...)` launched with `"image/*"`. ✅ On Android 17 that opened the system photo picker, which says "JournalApp will only have access to the photos you select", so the app needs no storage permission.
+
+### The feed: one read, every time the screen starts
+
+```java title="JournalListActivity.java, onStart"
+protected void onStart() {
+    super.onStart();
+
+    collectionReference.get().addOnSuccessListener(new OnSuccessListener<QuerySnapshot>() {
+        @Override
+        public void onSuccess(QuerySnapshot queryDocumentSnapshots){
+            for (QueryDocumentSnapshot journalDoc: queryDocumentSnapshots)
+            {
+                Journal journal = journalDoc.toObject(Journal.class);
+                journalList.add(journal);
+            }
+            myAdapter = new MyAdapter(JournalListActivity.this, journalList);
+            recyclerView.setAdapter(myAdapter);
+            myAdapter.notifyDataSetChanged();
+        }
+    }).addOnFailureListener(new OnFailureListener() {
+        @Override
+        public void onFailure(@NonNull Exception e) {
+            Toast.makeText(JournalListActivity.this, "Oops! Something went wrong", Toast.LENGTH_SHORT).show();
+        }
+    });
+}
+```
+
+The readme: "`get()` reads the data **once**." `toObject(Journal.class)` fills a plain Java class with a field per document field: title, thoughts, image URL, user id, user name and a `Timestamp`. The adapter shows each one as a card, with Glide loading the photo from its URL and `DateUtils.getRelativeTimeSpanString` turning the timestamp into "0 minutes ago". 📘 The lifecycle guide says `onStart` runs "When the activity enters the Started state", and "This call makes the activity visible to the user". So this read runs again every time you come back to the feed, and `journalList` is never cleared.
+
+## What the emulator showed
+
+### The real project: accounts yes, data no
+
+✅ The login screen says "Welcome to our Journal App", with LOGIN and CREATE ACCOUNT buttons. Signing up with the test account showed "Account is Created Successfully". Logging in opened the feed, which stayed empty under a toast: "Oops! Something went wrong". Picking a photo, typing a title and thoughts and tapping Save Post gave a toast with no reason: "Failed !!!!".
+
+![Three screenshots of the original app against the real Firebase project. Left: the login screen, Welcome to our Journal App, with empty Email and Password fields and the LOGIN and CREATE ACCOUNT buttons on a blue-green gradient. Middle: the Create an Account form, still filled in with journal-blog-test@example.com, a password and Test Writer, with the toast Account is Created Successfully. Right: the feed, empty apart from the add button, with the toast Oops! Something went wrong.](/images/app-development/android-apps/android-journal/before-auth.webp)
+
+The reasons were only in the log. The original's log had these same two messages; the lines below are from the fix build, which made the same requests:
+
+```text title="adb logcat, the feed and a save on the real project (✅, timestamps and process ids left out)" output
+W Firestore: (26.3.0) [Firestore]: Listen for QueryWrapper(query=Query(target=Query(Journal order by -timeAdded, -__name__);limitType=LIMIT_TO_FIRST)) failed: Status{code=PERMISSION_DENIED, description=Missing or insufficient permissions., cause=null}
+E StorageException: StorageException has occurred.
+E StorageException: User does not have permission to access this object.
+E StorageException:  Code: -13021 HttpResult: 403
+E StorageException: The server has terminated the upload session
+```
+
+Authentication, Firestore and Storage are separate services. Creating an account only needs Authentication, which worked. Firestore and Storage check every request against the project's security rules, and these rules refused a signed-in user. 📘 Storage's error table describes this case as "User is not authorized to perform the requested action, check your rules to ensure they are correct." The readme warns that "test mode" rules "expire", and my guess is that's what happened here, but the app can't show the rules, so that stays a guess.
+
+So nothing was written to the real project except the test account, and the rest of the data flow ran against the emulators:
+
+![One app, two backends. Against the real Firebase project, sign-up and sign-in worked, but Firestore answered every read with PERMISSION_DENIED and Storage refused the photo upload with HTTP 403. For the rest of the run, a local-only Application class called useEmulator so Auth, Firestore and Storage went to the Firebase Local Emulator Suite on the development machine, which the Android emulator reaches as 10.0.2.2, on ports 9099, 8080 and 9199. The emulators allowed any signed-in user to read and write.](/images/app-development/android-apps/android-journal/backends.svg)
+
+### Every failure is silent
+
+✅ On the real project, with the original build:
+
+| What I tried | On screen | In the log |
+| --- | --- | --- |
+| Login with both fields empty | Nothing | Nothing |
+| Login with a wrong password | Nothing | "The supplied auth credential is incorrect, malformed or has expired." |
+| Sign-up with an empty field | "No Empty Fields are Allowed" | |
+| Sign-up with the password `123` | Nothing | "The given password is invalid. [ Password should be at least 6 characters ]" |
+| Sign-up with an email already used | Nothing | "The email address is already in use by another account." |
+| Sign-up that worked | "Account is Created Successfully", on the same filled-in form | |
+
+The readme warns about this: "Always add an `addOnFailureListener` and show the message, or the user sees nothing happen." ✅ Confirmed. After the successful sign-up, Back went to the login screen, where you have to type the same email and password again. ✅ And after a restart while signed in, the app opened on the login screen again: `MainActivity` never checks for a signed-in user.
+
+### The readme's brace bug compiles
+
+The readme says "`MainActivity` has a brace bug" and that "the sign-in block falls outside the method and it won't compile." ✅ It compiled, and logging in worked. The closing braces are indented as if they were in the wrong place, but there are the right number of them in the right order. Wrong indentation in Java changes how code looks, not what it does.
+
+### No menu, so no Sign Out
+
+The readme says `JournalListActivity` uses the current user "to gate the "add" and "sign out" menu actions". The code inflates `my_menu`, with Add Journal and Sign Out. ✅ Neither ever appeared: the theme is `Theme.Material3.DayNight.NoActionBar`, and the layout has no Toolbar, so the menu has nowhere to go. There was no way to sign out.
+
+### The add screen
+
+✅ The two labels over the photo say "Post Title" and "Post Date". Those are the layout's placeholder texts; the code never sets them. The photo starts at the top of the screen, under the status bar. A rotation lost the photo but kept the title and thoughts, and Save then said "Empty fields are not allowed", with both text fields filled in: the empty "field" was the photo. In landscape the screen can't scroll, and Save Post sits on the same line as the Thoughts field.
+
+![Two screenshots of the original add screen. Left: the test photo fills the top of the screen up to the very top, under the clock and the status icons, with a camera icon and the placeholder labels Post Title and Post Date drawn over it; the title A test entry and the thoughts are filled in, and the toast says Failed !!!!. Right: after a rotation, the photo is gone and only the camera icon is left; the title and thoughts are still filled in, and the toast says Empty fields are not allowed.](/images/app-development/android-apps/android-journal/before-save.webp)
+
+![The original add screen in landscape: the camera icon, the Post Title and Post Date labels, the title A test entry and the Thoughts hint, with Save Post at the bottom on the same line as Thoughts. Nothing scrolls.](/images/app-development/android-apps/android-journal/before-landscape.webp)
+
+### Against the emulators: no name, and one entry three times
+
+✅ With the original build pointed at the emulators, I signed up as `writer@example.com` with the username "Test Writer", logged in, and saved an entry. The feed showed it, with an empty line where the name should be: the entry was saved with `userName` null, as the readme's first Authentication pitfall says.
+
+Then I pressed Back. The screen that came up was another feed, showing the entry once. Add and Back showed it twice; Add and Back again, three times:
+
+![Two screenshots of the original feed against the emulators. Left: right after the save, one card with the test photo, the title A test entry, the thoughts Written by the test account. and 0 minutes ago; the share icon sits under the status bar and there is no name. Right: after Back and one Add and Back, the same card twice, with the top of a third card at the bottom.](/images/app-development/android-apps/android-journal/emulator-duplicates.webp)
+
+Two things add up here. `onStart` adds every document to `journalList` without clearing it, which the readme spots: "Come back to the feed and you'll see everything twice." ✅ Confirmed, except it doesn't stop at twice: each return adds one more copy. And the readme praises the save: "This app calls `finish()` after a successful save — good." But it calls `startActivity` for a new feed first, and the old feed is still underneath. ✅ `dumpsys` showed two `JournalListActivity` screens above `MainActivity`, which is never finished either. So Back after a save goes to the old feed, not out of the app.
+
+![Back, after a save. As on GitHub: the login screen is never finished, and after a save the add screen starts a second list screen, so the stack is Login, a list with no cards, and a new list with one card. Back returns to the older list, whose onStart loads the entry again: one card. Add and Back makes it two cards, the same entry twice, and again makes three. After the fix: signing in clears the task, so the list is the only screen; a save finishes back to that list, which clears and reloads, newest first; Add and Back shows each entry once; and Back from the list leaves the app.](/images/app-development/android-apps/android-journal/back-stack.svg)
+
+## The fix, tested on a local copy
+
+Changes on a scratch branch of my clone; nothing was pushed. Six files, 135 lines added and 68 removed.
+
+```diff title="SignUpActivity.java"
+             firebaseAuth.createUserWithEmailAndPassword(email, pass)
+-                    .addOnCompleteListener(new OnCompleteListener<AuthResult>() {
+-                        @Override
+-                        public void onComplete(@NonNull Task<AuthResult> task) {
+-                            if (task.isSuccessful()) {
+-                                // The user is created successfully!
+-                                Toast.makeText(SignUpActivity.this,
+-                                        "Account is Created Successfully", Toast.LENGTH_SHORT).show();
+-                            }
+-                        }
+-                    });
++                    .addOnSuccessListener(result -> {
++                        // Keep the username on the account, so each journal entry can show it
++                        UserProfileChangeRequest profile = new UserProfileChangeRequest.Builder()
++                                .setDisplayName(username)
++                                .build();
++                        result.getUser().updateProfile(profile).addOnCompleteListener(task -> {
++                            Toast.makeText(SignUpActivity.this,
++                                    "Account is Created Successfully", Toast.LENGTH_SHORT).show();
++                            // A new account is already signed in: go to the journal, with nothing to go Back to
++                            Intent i = new Intent(SignUpActivity.this, JournalListActivity.class);
++                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
++                            startActivity(i);
++                        });
++                    })
++                    .addOnFailureListener(e -> Toast.makeText(SignUpActivity.this,
++                            e.getMessage(), Toast.LENGTH_LONG).show());
+```
+
+```diff title="MainActivity.java (shortened)"
+         firebaseAuth = FirebaseAuth.getInstance();
++        if (firebaseAuth.getCurrentUser() != null) {
++            openJournalList();   // still signed in from last time
++            return;
++        }
+ ...
+-        if (!TextUtils.isEmpty(email) && !TextUtils.isEmpty(pwd)
+-        ){
+-            firebaseAuth.signInWithEmailAndPassword(email, pwd)
+-                    .addOnSuccessListener(new OnSuccessListener<AuthResult>() {
+-                        ...
+-                    });
+-                    }
++        if (TextUtils.isEmpty(email) || TextUtils.isEmpty(pwd)) {
++            Toast.makeText(this, "Enter your email and password", Toast.LENGTH_SHORT).show();
++            return;
+         }
+-    }
++        firebaseAuth.signInWithEmailAndPassword(email, pwd)
++                .addOnSuccessListener(authResult -> openJournalList())
++                .addOnFailureListener(e -> Toast.makeText(MainActivity.this,
++                        e.getMessage(), Toast.LENGTH_LONG).show());
++    }
++
++    private void openJournalList() {
++        Intent i = new Intent(MainActivity.this, JournalListActivity.class);
++        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
++        startActivity(i);
++    }
+```
+
+```diff title="JournalListActivity.java (shortened)"
+         setContentView(R.layout.activity_journal_list);
++        // The theme has no action bar, so the menu needs a toolbar to live in
++        MaterialToolbar toolbar = findViewById(R.id.toolbar);
++        setSupportActionBar(toolbar);
++        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.journal_list_root), (v, insets) -> {
++            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
++            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++            return insets;
++        });
+ ...
+         journalList = new ArrayList<>();
++        myAdapter = new MyAdapter(this, journalList);   // one adapter; onStart refreshes its list
++        recyclerView.setAdapter(myAdapter);
+ ...
+                 Intent i = new Intent(JournalListActivity.this, MainActivity.class);
+-                    startActivity(i);
++                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
++                startActivity(i);   // Back can't return to the journal after signing out
+ ...
+     protected void onStart() {
+         super.onStart();
+-        collectionReference.get().addOnSuccessListener(...)   // the original, shown above
++        collectionReference.orderBy("timeAdded", Query.Direction.DESCENDING).get()
++                .addOnSuccessListener(queryDocumentSnapshots -> {
++                    journalList.clear();   // onStart runs on every return to this screen
++                    for (QueryDocumentSnapshot journalDoc : queryDocumentSnapshots) {
++                        journalList.add(journalDoc.toObject(Journal.class));
++                    }
++                    myAdapter.notifyDataSetChanged();
++                })
++                .addOnFailureListener(e -> Toast.makeText(JournalListActivity.this,
++                        "Couldn't load the journal: " + e.getMessage(), Toast.LENGTH_LONG).show());
+     }
+```
+
+```diff title="AddJournalActivity.java (the main changes)"
++        // The two labels over the photo: who is writing, and when
++        ((TextView) findViewById(R.id.post_username_textView)).setText(currentUserName != null ? currentUserName : "");
++        ((TextView) findViewById(R.id.post_date_textView)).setText(DateFormat.getDateInstance().format(new Date()));
++
++        // A rotation recreates the activity: bring back the photo picked before it
++        if (savedInstanceState != null) {
++            imageUri = BundleCompat.getParcelable(savedInstanceState, "imageUri", Uri.class);
++            if (imageUri != null) imageView.setImageURI(imageUri);
++        }
+ ...
++        if (imageUri == null) {
++            Toast.makeText(this, "Pick a photo first", Toast.LENGTH_SHORT).show();
++            return;
++        }
++        if (TextUtils.isEmpty(title) || TextUtils.isEmpty(thoughts)) {
++            Toast.makeText(this, "Add a title and your thoughts", Toast.LENGTH_SHORT).show();
++            return;
++        }
+         progressBar.setVisibility(View.VISIBLE);
++        saveButton.setEnabled(false);   // one tap, one entry
+ ...
+-                    .child("my_image_"+ Timestamp.now().getSeconds());
++                    .child("my_image_"+ Timestamp.now().getSeconds() + "_" + UUID.randomUUID());
+ ...
+-                                                    Intent i = new Intent(AddJournalActivity.this, JournalListActivity.class);
+-                                                    startActivity(i);
+-                                                    finish();
++                                                    finish();   // back to the list underneath, which reloads in onStart
+ ...
+-                            });
++                            }).addOnFailureListener(e -> saveFailed(e));   // getDownloadUrl had no failure listener
+ ...
++    // Every step of the save ends here if it fails: stop the spinner and say why
++    private void saveFailed(Exception e) {
++        progressBar.setVisibility(View.INVISIBLE);
++        saveButton.setEnabled(true);
++        Toast.makeText(this, "Couldn't save: " + e.getMessage(), Toast.LENGTH_LONG).show();
++    }
++
++    @Override
++    protected void onSaveInstanceState(@NonNull Bundle outState) {
++        super.onSaveInstanceState(outState);
++        outState.putParcelable("imageUri", imageUri);
++    }
+```
+
+In the layouts, `activity_journal_list.xml` gets a `MaterialToolbar` titled "Journal" above the list, and `activity_add_journal.xml` is wrapped in a `ScrollView` that the insets listener pads by the system bars, with Save Post kept below the progress bar.
+
+- **Every Firebase call says how it went.** Login, sign-up, the feed and all three steps of a save now have a failure listener, and each shows Firebase's own message. ✅ On the real project, a wrong password showed "The supplied auth credential is incorrect, malformed or has expired.", the feed showed "Couldn't load the journal: PERMISSION_DENIED: Missing or insu…" (the toast cuts it off), and a save showed "Couldn't save: User does not have permission to access this object." ✅ On the emulators, a 3-character password showed "The given password is invalid. [ Password should be at least 6 charac…".
+- **The real project and the emulators word a wrong password differently.** ✅ The Auth emulator said "The password is invalid or the user does not have a password." The real project's message doesn't say whether the email or the password was wrong. 📘 That fits email enumeration protection, where "Invalid sign-in cases return an `INVALID_LOGIN_CREDENTIALS` error response", and which is on by default for projects created on or after 15 September 2023.
+- **The username is saved.** 📘 Firebase: "You can update a user's basic profile information---the user's display name and profile photo URL---with the `updateProfile` method." The fix calls it right after creating the account and waits for it before leaving the sign-up screen. ✅ The add screen showed "Test Writer" and "Dec 6, 2026" over the photo, and the new entry showed the name on its card.
+- **Screens that don't pile up.** Sign-up, login and Sign Out start the next screen with `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK`, which closes everything behind it. A save just calls `finish()`, which returns to the feed it came from. ✅ A new account went straight to the feed; after a save, the feed showed the new entry first; two rounds of Add and Back showed each entry once; Back from the feed left the app; and a restart while signed in opened the feed.
+- **The feed is cleared before each reload,** and sorted newest first.
+- **A toolbar for the menu.** ✅ "Journal", the add icon, and an overflow menu with Sign Out, which went to the login screen.
+- **The add screen:** ✅ the photo starts below the status bar, survives a rotation, and in landscape the screen scrolls, with Save Post below the Thoughts field.
+
+![Three screenshots of the fixed app against the emulators. Left: the add screen, with the test photo below the status bar and the labels Test Writer and Dec 6, 2026 over it, the title After the fix, and Save Post at the bottom. Middle: the feed under a Journal toolbar with an add icon and a menu button, showing After the fix by Test Writer first and A test entry below it, once each. Right: the menu open, with Sign Out.](/images/app-development/android-apps/android-journal/after-the-fix.webp)
+
+![Three screenshots of the fixed app against the real Firebase project. Left: the login screen with the test email and a wrong password, and the toast The supplied auth credential is incorrect, malformed or has expired. Middle: an empty feed under the Journal toolbar, with the toast Couldn't load the journal: PERMISSION_DENIED: Missing or insu, cut off. Right: the add screen with the test photo, the title Real project test and the thoughts Should be refused, and the toast Couldn't save: User does not have permission to access this object.](/images/app-development/android-apps/android-journal/after-errors.webp)
+
+![Two landscape screenshots of the fixed add screen. Top: right after a rotation, the picked photo is still there, with Test Writer, Dec 6, 2026 and the title After the fix below it. Bottom: scrolled down, the Thoughts field and then Save Post below it.](/images/app-development/android-apps/android-journal/after-landscape.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Wrong password | Nothing on screen | Firebase's message in a toast |
+| Weak password at sign-up | Nothing on screen | "The given password is invalid. [ Password should be at least 6 charac…" |
+| Sign-up that works | A toast, then the same filled-in form | Straight to the feed |
+| Restart while signed in | The login screen | The feed |
+| Feed on the real project | "Oops! Something went wrong" | "Couldn't load the journal: PERMISSION_DENIED: …" |
+| Save on the real project | "Failed !!!!" | "Couldn't save: User does not have permission to access this object." |
+| Name on a new entry | Empty | "Test Writer" |
+| Add and Back, twice | The entry once, twice, three times | Each entry once |
+| Sign Out | No menu | In the toolbar's menu |
+| Rotation on the add screen | The photo lost; "Empty fields are not allowed" | The photo kept |
+| Landscape add screen | Save on the Thoughts line; no scrolling | Scrolls; Save below Thoughts |
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code.** ✅ `git clone https://github.com/vineetganti/JournalApp.git`. 📘 To use your own Firebase project, replace `app/google-services.json` with yours, and enable Email/Password sign-in, Firestore and Storage in the console.
+2. **Or use the emulators, which run on your own machine.** ✅ Install firebase-tools (`npm install firebase-tools`), and put these three files in an empty folder:
+
+   ```json title="firebase.json"
+   {
+     "emulators": {
+       "auth": { "host": "127.0.0.1", "port": 9099 },
+       "firestore": { "host": "127.0.0.1", "port": 8080 },
+       "storage": { "host": "127.0.0.1", "port": 9199 },
+       "ui": { "enabled": false },
+       "singleProjectMode": true
+     },
+     "firestore": { "rules": "firestore.rules" },
+     "storage": { "rules": "storage.rules" }
+   }
+   ```
+
+   ```text title="firestore.rules"
+   rules_version = '2';
+   service cloud.firestore {
+     match /databases/{database}/documents {
+       match /{document=**} {
+         allow read, write: if request.auth != null;   // any signed-in user
+       }
+     }
+   }
+   ```
+
+   ```text title="storage.rules"
+   rules_version = '2';
+   service firebase.storage {
+     match /b/{bucket}/o {
+       match /{allPaths=**} {
+         allow read, write: if request.auth != null;   // any signed-in user
+       }
+     }
+   }
+   ```
+
+   Then run `npx firebase emulators:start --project <the project_id in google-services.json>`. ✅ It printed "All emulators ready! It is now safe to connect your app."
+3. **Point the app at them.** ✅ Add this class, name it in the manifest with `android:name=".BlogEmulatorApp"`, and allow plain HTTP to `10.0.2.2` with a network security config. 📘 Android blocks cleartext traffic by default for apps that target Android 9 or later, and the emulators speak plain HTTP; I didn't try without the config.
+
+   ```java title="BlogEmulatorApp.java (local only)"
+   public class BlogEmulatorApp extends Application {
+       @Override
+       public void onCreate() {
+           super.onCreate();
+           FirebaseAuth.getInstance().useEmulator("10.0.2.2", 9099);
+           FirebaseFirestore.getInstance().useEmulator("10.0.2.2", 8080);
+           FirebaseStorage.getInstance().useEmulator("10.0.2.2", 9199);
+       }
+   }
+   ```
+
+   ```xml title="res/xml/blog_emulator_network.xml (local only)"
+   <network-security-config>
+       <domain-config cleartextTrafficPermitted="true">
+           <domain includeSubdomains="false">10.0.2.2</domain>
+       </domain-config>
+   </network-security-config>
+   ```
+
+   📘 Firebase's emulator guide notes: "10.0.2.2 is the special IP address to connect to the 'localhost' of the host computer from an Android emulator."
+4. **Build, install and start it.** ✅ As in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line); the package is `com.vineetganti.journalapp`. For a photo to pick, push one with `adb push photo.png /sdcard/Pictures/`.
+5. **Try the failures.** ✅ A wrong password, the password `123`, the same email twice, then read `adb logcat -d | grep -i -E "auth|firestore|storage"`.
+6. **Count the copies.** ✅ Save an entry, press Back, then tap Add and Back a few times. `adb shell dumpsys activity activities | grep journalapp` shows the screens in the task.
+7. **Apply the fix** ✅ and repeat steps 5 and 6.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Nothing happens on a wrong or weak password | Only a success listener is attached | Add `addOnFailureListener` and show `e.getMessage()` |
+| Sign-up works, the feed says "Oops! Something went wrong" | Firestore's rules refuse the read: `PERMISSION_DENIED` | Rules that allow signed-in users, at least |
+| "Failed !!!!" on every save | Storage's rules refuse the upload: HTTP 403 | Storage rules; show the exception's message |
+| No name on any entry | The username never reaches the account | `updateProfile` with `setDisplayName` after sign-up |
+| The same entry twice, then three times | `onStart` adds without clearing; Save starts a second feed | `clear()` before adding; just `finish()` after a save |
+| Back after a save shows another feed | The old feed is still underneath | `finish()` only |
+| No menu, no way to sign out | A `NoActionBar` theme and no Toolbar | A `MaterialToolbar` and `setSupportActionBar` |
+| "Empty fields are not allowed" with both fields filled | The photo was lost in a rotation, and one message covers three checks | Save the photo's URI in `onSaveInstanceState`; one message per check |
+| The login screen after a restart while signed in | `MainActivity` never checks `getCurrentUser()` | Check it in `onCreate` |
+| The app can't reach the emulators | `127.0.0.1` on the phone is the phone itself | `10.0.2.2`, and allow plain HTTP to it |
+
+## What I learned
+
+- **A backend you don't write still has a say.** The app's code was the same on both backends; the project's rules decided whether anything could be saved. When Firestore or Storage says no, the message names rules or permissions, not your code.
+- **A success listener alone is half a call.** Every silent failure in this app was a Firebase call with no failure listener, and Firebase had already written a clear message for each one.
+- **`onStart` is a refresh, so it has to start clean.** Loading in `onStart` is right for a feed you come back to, but it runs on every return, and appending without clearing grew the list by one copy each time.
+- **Starting a screen and finishing one are different moves.** `startActivity` plus `finish()` looked tidy and left two feeds. Going back to the existing screen needed only `finish()`.
+- **The emulators made the run possible.** With the real project locked, the Local Emulator Suite let me test sign-up, saving and the feed without changing a line of the app's own code.
+
+## What I'd do differently
+
+- **Rules and a per-user feed,** the readme's last idea, "Lock down security rules + per-user feeds". Today every signed-in user can read every entry, and the app gets every document in the collection on every visit.
+- **A live feed** with `addSnapshotListener`, the readme's first intermediate idea, removed in `onStop`, instead of a fresh `get()` on every return.
+- **Glide placeholder and error images,** from the readme's beginner ideas, so a card isn't blank while its photo loads or if the URL fails.
+- **The status bar while scrolling.** In the fixed add screen, ✅ scrolled in landscape, the top of the content passes under the status bar. Next time I'd pad the layout inside the `ScrollView` rather than the `ScrollView` itself, and check it.
+- **The share button,** which is in every card but does nothing, as the readme's idea list points out.
+
+## Summary
+
+The Journal app is four screens on top of Firebase: email-and-password accounts with Firebase Authentication, a feed read from a Firestore collection, and entries whose photos go to Cloud Storage while Firestore keeps their URL. Built again and run on an Android 17 emulator, sign-up and login worked against the real Firebase project, but its rules refused every read and every upload, and the app only said "Oops! Something went wrong" and "Failed !!!!". Every other failure, from a wrong password to an email already in use, showed nothing on screen. Against the Firebase emulators, a saved entry had no author name, and the feed showed it once, twice, then three times, because `onStart` never clears the list and a save starts a second feed. There was no menu, so no Sign Out, and a rotation lost the picked photo. The readme's brace bug, which compiles, and its praise for `finish()` were corrected. On a local copy, failure listeners with Firebase's messages, `updateProfile`, a cleared feed, cleared tasks, a toolbar and a scrolling add screen fixed all of it, on both backends.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **Firebase Authentication** | Email-and-password accounts, kept by Firebase | Sign-up and login |
+| **`Task` and its listeners** | A call answers later; success and failure each need a listener | Every silent failure |
+| **`updateProfile`** | Sets an account's display name and photo URL | The missing name |
+| **Cloud Firestore** | Documents in collections, read with `get()` or a live listener | The `Journal` feed |
+| **`toObject`** | Fills a plain Java class from a document | `Journal` |
+| **Cloud Storage** | Files in a bucket, found by path; a download URL to share | The photos |
+| **Security rules** | Firebase's check on every Firestore and Storage request | `PERMISSION_DENIED`, HTTP 403 |
+| **Local Emulator Suite** | Auth, Firestore and Storage on your own machine | The data-flow tests |
+| **`onStart`** | Runs every time the screen becomes visible | The duplicates |
+| **Task flags** | `NEW_TASK \| CLEAR_TASK` start a screen with nothing behind it | Login, sign-up, Sign Out |
+
+### Test yourself
+
+<details>
+<summary>Sign-up said "Account is Created Successfully", but every entry showed no name. Why?</summary>
+
+`createUserWithEmailAndPassword` only takes an email and a password. The username from the form was never stored anywhere, so `getDisplayName()` returned `null` on the add screen, and each entry was saved with a null `userName`. Calling `updateProfile` with `setDisplayName(username)` after the account is created stores it on the account.
+
+</details>
+
+<details>
+<summary>A wrong password did nothing on screen, but the log had a clear message. What was missing?</summary>
+
+A failure listener. `signInWithEmailAndPassword` returns a `Task`, and the original only attached `addOnSuccessListener`. When the task failed, nothing in the app was listening. `addOnFailureListener(e -> ...)` gets the exception, and `e.getMessage()` is the text that was in the log.
+
+</details>
+
+<details>
+<summary>Why did one saved entry show up once, then twice, then three times?</summary>
+
+The feed loads in `onStart`, which runs every time the screen comes back, and it adds every document to `journalList` without clearing it, so each return adds another copy. Back after a save also landed on an older feed, because the save started a new feed instead of finishing back to the old one. Clearing the list before the loop, and only calling `finish()` after a save, fixes both.
+
+</details>
+
+<details>
+<summary>The code inflates a menu with Sign Out. Why did it never appear?</summary>
+
+The options menu is shown in the app bar, and this app has none: the theme is `Theme.Material3.DayNight.NoActionBar`, and no layout has a Toolbar. The fix adds a `MaterialToolbar` to the feed's layout and calls `setSupportActionBar(toolbar)`, which gives the menu a place to appear.
+
+</details>
+
+<details>
+<summary>On the real project, sign-up worked but reading the feed failed. How can one work and not the other?</summary>
+
+They're separate services. Creating an account only uses Firebase Authentication. Firestore and Storage check every request against the project's security rules, and those rules refused even a signed-in user, so Firestore answered `PERMISSION_DENIED` and Storage HTTP 403.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/JournalApp](https://github.com/vineetganti/JournalApp).
+- **Firebase:** [manage users and `updateProfile`](https://firebase.google.com/docs/auth/android/manage-users), [Firestore security rules](https://firebase.google.com/docs/firestore/security/get-started), [Storage errors](https://firebase.google.com/docs/storage/android/handle-errors), [email enumeration protection](https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection)
+- **Firebase Local Emulator Suite:** [Auth](https://firebase.google.com/docs/emulator-suite/connect_auth), [Firestore](https://firebase.google.com/docs/emulator-suite/connect_firestore), [Storage](https://firebase.google.com/docs/emulator-suite/connect_storage)
+- **Android:** [the activity lifecycle](https://developer.android.com/guide/components/activities/activity-lifecycle), [`Intent` flags](https://developer.android.com/reference/android/content/Intent#FLAG_ACTIVITY_CLEAR_TASK), [the photo picker](https://developer.android.com/training/data-storage/shared/photopicker), [network security configuration](https://developer.android.com/privacy-and-security/security-config), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge)
+- **Libraries:** [Glide](https://bumptech.github.io/glide/)

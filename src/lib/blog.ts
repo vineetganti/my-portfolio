@@ -8,7 +8,7 @@ import remarkParse from "remark-parse";
 import { toString } from "mdast-util-to-string";
 import { visit } from "unist-util-visit";
 import type { Heading as MdastHeading } from "mdast";
-import { DEFAULT_SECTION, getSection } from "@/lib/sections";
+import { DEFAULT_SECTION, getSection, getSeries } from "@/lib/sections";
 import { WORDS_PER_MINUTE } from "@/lib/speech";
 
 export interface BlogPost {
@@ -158,9 +158,11 @@ export function getSeriesSlugs(): string[] {
 }
 
 export interface SeriesPosition {
-  /** 1-based position of the post within its series. */
+  /** 1-based part number: the post's place in its series, or its `seriesOrder` if the series plans `parts`. */
   position: number;
+  /** Posts in the series, or the planned number of parts if that is larger. */
   total: number;
+  /** The neighbouring posts that exist, so links never point at a part not yet written. */
   prev?: BlogPost;
   next?: BlogPost;
 }
@@ -170,5 +172,11 @@ export function getSeriesPosition(post: BlogPost): SeriesPosition | null {
   const posts = getPostsBySeries(post.series);
   const i = posts.findIndex((p) => p.slug === post.slug);
   if (i === -1) return null;
-  return { position: i + 1, total: posts.length, prev: posts[i - 1], next: posts[i + 1] };
+  const planned = getSeries(post.series)?.parts;
+  return {
+    position: planned && post.seriesOrder ? post.seriesOrder : i + 1,
+    total: planned ? Math.max(planned, posts.length) : posts.length,
+    prev: posts[i - 1],
+    next: posts[i + 1],
+  };
 }

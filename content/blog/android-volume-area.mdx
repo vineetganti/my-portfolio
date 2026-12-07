@@ -1,0 +1,393 @@
+---
+title: "Volume and area: a grid of shapes, one tap that opens four screens, and a sphere that's 25% too small"
+description: "Part 4 of Android, one app at a time. A Java app with a GridView of four shapes and one calculator screen per shape, built again and run on an Android 17 emulator. GridView, ArrayAdapter, getView with convertView and a ViewHolder, explicit intents, and what the run showed: every tap opens all four screens, 4 / 3 is 1, 1300 cubed is negative, and an empty field closes the app."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 4
+tags: ["Android", "Java", "GridView", "Adapter", "Integer arithmetic"]
+---
+
+This app is a volume calculator. The first screen is a grid of four shapes: a sphere, a cylinder, a cube and a prism. Tap one and a calculator for that shape opens: type the sizes, tap Calculate Volume, read the answer. Despite the name, it only does volume. It brings together two things from earlier parts, a list of items fed by an adapter ([part 3](/blog/android-sports-and-market)) and explicit intents that open another screen ([part 2](/blog/android-lottery)), and it shows the older way of doing lists: a `GridView` with an `ArrayAdapter`, from before `RecyclerView`.
+
+I started learning Android on Udemy, and I built this app while following **Abbass Masri's Android course (Master Coding)** there. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/VolumeAreaApp](https://github.com/vineetganti/VolumeAreaApp), and its readme is a learning journal I filled in as I built it. The readme already spotted the biggest bug. Running the app found three more that it didn't mention, and one explanation that turned out to be wrong.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** `MainActivity` shows a `GridView` of four `Shape`s through `MyCustomAdapter`, an `ArrayAdapter` whose `getView()` reuses old tiles. Each shape has its own activity and layout.
+- **Bug 1, one tap, four screens:** the click handler starts Sphere, Cube, Cylinder and Prism, one after another. ✅ Tapping *any* tile shows "Prism Volume", and Back walks through Cylinder, Cube and Sphere before the grid comes back.
+- **Bug 2, the sphere:** `(4 / 3)` in Java is 1. ✅ A sphere of radius 3 gave **84.82**, not 113.10: every sphere was 25% too small.
+- **Bug 3, the cube:** `s * s * s` is done with `int`s. ✅ A side of 1290 worked; 1300 gave **−2.097967296E9**.
+- **Bug 4, input:** `Integer.parseInt` on raw text. ✅ An empty field and "2.5" both closed the app with `NumberFormatException`.
+- **A readme correction:** it says `inflate(..., true)` would attach the tile "twice". ✅ It fails on the first attach: `addView(View, LayoutParams) is not supported in AdapterView`.
+- **The fix,** tested on a local copy: pick one screen by position, read numbers as `double`s with a clear error, `4.0 / 3` and `Math.PI`, and `numberDecimal` fields. ✅ One screen per tap, 113.10 for the sphere, 2197000000.00 for the cube, and 0 crash lines.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. **Volume and area** (this post): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb`, read the screen with `uiautomator dump`, and read the back stack with `adb shell dumpsys activity activities`.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The fixes and experiments were made on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: tap a shape, get its volume
+
+![Two screenshots. Left: the first screen, titled Volume Calculator, with a two-by-two grid of pictures labelled Sphere, Cylinder, Cube and Prism on a colourful background. Right: the screen that appeared after tapping Sphere: it is titled Prism Volume and has three fields, for length, height and width, a Calculate Volume button and the placeholder text result.](/images/app-development/android-apps/android-volume-area/tap-sphere-get-prism.webp)
+
+The app has five activities: `MainActivity` with the grid, and `Sphere`, `Cylinder`, `Cube` and `Prism`, one per shape, each with its own layout. The four calculators are copies of one pattern: find the fields and the button, and on a tap read the text, turn it into numbers, apply the formula and show `"V = ... m^3"`.
+
+<Callout type="analogy" title="A building directory">
+
+The grid is the directory board in a lobby, and each shape is a room number. A visitor presses Sphere and should be sent to one office. This app's lift stops at every floor on the way up and leaves the visitor in the top one, Prism, whatever they pressed. Getting back to the lobby then takes four trips down.
+
+</Callout>
+
+## Setup
+
+The commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). ✅ The build finished with `BUILD SUCCESSFUL` and no warnings or notes. That's worth saying, because three of the four bugs below are the kind a compiler accepts without a word.
+
+## The ideas, shown on this app
+
+### GridView and an ArrayAdapter
+
+📘 A `GridView` is "A view that shows items in two-dimensional scrolling grid." Like `RecyclerView` in part 3, it doesn't know what it shows; an adapter makes each tile. `MainActivity` builds the data by hand and connects it:
+
+```java title="MainActivity.java, setting up the grid"
+shapeArrayList = new ArrayList<>();
+shapeArrayList.add(new Shape(R.drawable.sphere, "Sphere"));
+shapeArrayList.add(new Shape(R.drawable.cylinder, "Cylinder"));
+shapeArrayList.add(new Shape(R.drawable.cube, "Cube"));
+shapeArrayList.add(new Shape(R.drawable.prism, "Prism"));
+
+adapter = new MyCustomAdapter(shapeArrayList, getApplicationContext());
+gridView.setAdapter(adapter);
+gridView.setNumColumns(2);
+```
+
+(The code makes four named variables `s1` to `s4` first; this is the same thing, shorter.) `MyCustomAdapter` extends `ArrayAdapter<Shape>`, which already knows how to count the items and return one with `getItem(position)`. The only method it has to write is `getView()`.
+
+### `getView()`, `convertView` and a ViewHolder by hand
+
+📘 `getView` should "Get a View that displays the data at the specified position in the data set", and its `convertView` parameter is "The old view to reuse, if possible." That's recycling again, as in part 3, but here the adapter does it by hand:
+
+```java title="MyCustomAdapter.java, getView()"
+public View getView(int position, View convertView, @NonNull ViewGroup parent) {
+    Shape shapes = getItem(position);
+    MyViewHolder myViewHolder;
+
+    if (convertView == null) {
+        myViewHolder = new MyViewHolder();
+        LayoutInflater inflater = LayoutInflater.from(getContext());
+        convertView = inflater.inflate(R.layout.grid_item_layout, parent, false);
+        myViewHolder.shapeName = (TextView) convertView.findViewById(R.id.textView);
+        myViewHolder.shapeImg = (ImageView) convertView.findViewById(R.id.imageView);
+        convertView.setTag(myViewHolder);
+    } else {
+        myViewHolder = (MyViewHolder) convertView.getTag();
+    }
+
+    myViewHolder.shapeName.setText(shapes.getShapeName());
+    myViewHolder.shapeImg.setImageResource(shapes.getShapeImg());
+    return convertView;
+}
+```
+
+![How the GridView gets a tile from MyCustomAdapter. The GridView calls getView with a position and a convertView. If convertView is null, the adapter inflates grid_item_layout, finds the ImageView and TextView once, keeps them in a MyViewHolder and attaches it to the view with setTag. If convertView is an old tile, the adapter takes the holder back with getTag and skips the inflating and finding. Either way it sets the shape's name and image and returns the view to the GridView.](/images/app-development/android-apps/android-volume-area/get-view.svg)
+
+`setTag` lets you hang any object on a view, and `getTag` gives it back, so the holder travels with its tile. With four tiles that all fit on the screen, nothing ever scrolls and nothing is reused, but the pattern is the one every long `ListView` or `GridView` needs. `RecyclerView` made the holder compulsory and split this method in two.
+
+### Why `inflate(..., false)`
+
+📘 The third argument of `inflate` is `attachToRoot`: "Whether the inflated hierarchy should be attached to the root parameter? If false, root is only used to create the correct subclass of LayoutParams for the root view in the XML." So `parent` is passed only so the tile's own width and height in the XML are understood correctly, and the grid adds the tile itself.
+
+The readme says that passing `true` would attach the view "twice, causing an error". ✅ I changed it to `true` on a scratch branch, and the app crashed as soon as the grid appeared, but not for that reason:
+
+```text title="adb logcat -d -s AndroidRuntime:E, with attachToRoot = true (✅)" output
+E AndroidRuntime: android.view.InflateException: Binary XML file line #6 in com.example.volumeareaapp:layout/grid_item_layout: addView(View, LayoutParams) is not supported in AdapterView
+E AndroidRuntime: Caused by: java.lang.UnsupportedOperationException: addView(View, LayoutParams) is not supported in AdapterView
+E AndroidRuntime: 	at android.widget.AdapterView.addView(AdapterView.java:515)
+E AndroidRuntime: 	at com.example.volumeareaapp.MyCustomAdapter.getView(MyCustomAdapter.java:40)
+```
+
+It fails the *first* time: a `GridView` is an `AdapterView`, and an `AdapterView` doesn't let anyone else add children to it. Only the adapter's returned views go in, and the grid places them itself.
+
+### One activity per shape, and an explicit intent to each
+
+Each calculator is its own `Activity` in the manifest, with `android:exported="false"`, so only this app can start it. Moving to one is an explicit intent, the same idea as part 2: `new Intent(context, Sphere.class)` and `startActivity`. 📘 `onItemClick` receives the tile's position, documented as "The position of the view in the adapter." Bug 1 is about what the code does with it.
+
+## What the emulator showed
+
+### Bug 1: one tap opens all four screens
+
+This is the click handler, whole:
+
+```java title="MainActivity.java, onItemClick"
+public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+    Intent i = new Intent(getApplicationContext(), Sphere.class);
+    startActivity(i);
+    Intent j = new Intent(getApplicationContext(), Cube.class);
+    startActivity(j);
+    Intent k = new Intent(getApplicationContext(), Cylinder.class);
+    startActivity(k);
+    Intent l = new Intent(getApplicationContext(), Prism.class);
+    startActivity(l);
+}
+```
+
+`position` is never used. The readme noticed this: "Every time the user taps any grid item, the app will try to open all four calculation screens one after another", and it says the listener "should use the position parameter". The emulator shows what the user actually sees. ✅ I tapped Sphere, and the screen said **Prism Volume**:
+
+```text title="adb shell dumpsys activity activities, after tapping Sphere (✅)" output
+* Hist  #4: ActivityRecord{... com.example.volumeareaapp/.Prism t49}
+* Hist  #3: ActivityRecord{... com.example.volumeareaapp/.Cylinder t49}
+* Hist  #2: ActivityRecord{... com.example.volumeareaapp/.Cube t49}
+* Hist  #1: ActivityRecord{... com.example.volumeareaapp/.Sphere t49}
+* Hist  #0: ActivityRecord{... com.example.volumeareaapp/.MainActivity t49}
+```
+
+![The back stack after tapping the Sphere tile, top of the stack at the top. Before the fix, onItemClick starts Sphere, Cube, Cylinder and Prism one after another, so the stack is MainActivity, Sphere, Cube, Cylinder, Prism and the screen shows Prism Volume. Pressing Back shows Cylinder, then Cube, then Sphere, then the grid. After the fix, the tile's position picks one class from an array, so tapping Sphere gives MainActivity with Sphere on top, and one Back returns to the grid.](/images/app-development/android-apps/android-volume-area/four-at-once.svg)
+
+`startActivity` doesn't wait for anything; it asks Android to start the activity and returns. Four calls in a row put four activities on the stack, and only the last one is visible. ✅ Pressing Back showed Cylinder, then Cube, then Sphere, and only then the grid. So every calculator *can* be reached, by tapping any tile and pressing Back the right number of times, which is probably why this survived testing while the app was being built.
+
+### Bug 2: `4 / 3` is 1
+
+The calculators themselves ran fine for whole numbers. ✅ A 2 × 3 × 4 prism gave "V = 24.0 m^3", a cylinder of radius 2 and height 5 gave "V = 62.8318 m^3", and a cube of side 3 gave "V = 27.0 m^3". The sphere did not:
+
+```text title="Sphere, read from the screen (✅)" output
+radius 3: V = 84.82292999999999 m^3     (4/3 π r³ is 113.097...)
+radius 1: V = 3.14159 m^3               (4/3 π is 4.18879...)
+```
+
+```java title="Sphere.java"
+double volume = (4 / 3) * 3.14159 * r * r * r;
+```
+
+`4` and `3` are both `int`s, so Java divides them as whole numbers and gets 1. The fraction is thrown away before π is even used, and the result is π r³: exactly 75% of the right answer, whatever the radius. Radius 1 makes it obvious, because the app prints π itself. Nothing warns about it: the build was clean, because `4 / 3` is legal Java.
+
+![Two places where Java does whole-number arithmetic before the result becomes a double. Sphere: 4 / 3 with two ints is 1, so the volume is pi times r cubed, and r = 3 gives 84.82 instead of 113.10. Cube: s * s * s with an int s is computed as an int, and 1300 cubed is 2,197,000,000, more than the int maximum of 2,147,483,647, so it wraps around to -2,097,967,296, which the app showed as V = -2.097967296E9 m^3. 1290 cubed still fits and was shown correctly.](/images/app-development/android-apps/android-volume-area/int-math.svg)
+
+### Bug 3: a cube with a negative volume
+
+The cube has the same trap in another form. `volume` is a `double`, but the right-hand side is worked out first, with `int`s:
+
+```java title="Cube.java"
+int s = Integer.parseInt(side);
+double volume = s * s * s;
+```
+
+📘 An `int` can hold at most "2<sup>31</sup>−1", which is 2,147,483,647. ✅ So:
+
+```text title="Cube, read from the screen (✅)" output
+side 1290: V = 2.146689E9 m^3        (1290³ = 2,146,689,000, fits)
+side 1300: V = -2.097967296E9 m^3    (1300³ = 2,197,000,000, doesn't)
+```
+
+Past the maximum, an `int` multiplication wraps around to the bottom of the range, and 2,197,000,000 − 2³² is −2,097,967,296, which is exactly what the app printed. The widening to `double` comes too late to help. The prism has the same problem (`l * h * w` with `int`s); the sphere and cylinder don't, because 3.14159 makes the multiplication a `double` one from the start.
+
+### Bug 4: an empty field, or a decimal, closes the app
+
+The fields have no `inputType`, so the keyboard offers letters, and the code reads them with `Integer.parseInt`. 📘 It throws `NumberFormatException` "if the string does not contain a parsable integer." ✅ Both cases closed the app:
+
+```text title="adb logcat -d -s AndroidRuntime:E (✅)" output
+Sphere, empty field:
+E AndroidRuntime: java.lang.NumberFormatException: For input string: ""
+E AndroidRuntime: 	at com.example.volumeareaapp.Sphere$1.onClick(Sphere.java:36)
+
+Prism, length 2.5:
+E AndroidRuntime: java.lang.NumberFormatException: For input string: "2.5"
+E AndroidRuntime: 	at com.example.volumeareaapp.Prism$1.onClick(Prism.java:41)
+```
+
+`Sphere$1` is the anonymous `View.OnClickListener` class written inside `Sphere`; Java numbers such classes in the order they appear. Even sizes like 2.5 m, which a volume calculator should handle, are rejected, because the code asks for whole numbers.
+
+## The fix, tested on a local copy
+
+Changes on a scratch branch of my clone; nothing was pushed. A small helper reads a field as a `double`, or marks the field with an error:
+
+```java title="Numbers.java (new)"
+final class Numbers {
+    /** The number typed in the field, or null after showing an error on it. */
+    static Double read(EditText field) {
+        try {
+            return Double.parseDouble(field.getText().toString().trim());
+        } catch (NumberFormatException e) {
+            field.setError("Enter a number");
+            return null;
+        }
+    }
+}
+```
+
+```diff title="MainActivity.java, Sphere.java, Cube.java (Cylinder and Prism change the same way)"
+ public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+-    Intent i = new Intent(getApplicationContext(), Sphere.class);
+-    startActivity(i);
+-    ... three more startActivity calls ...
++    // One screen per tile, in the same order as shapeArrayList
++    Class<?>[] screens = {Sphere.class, Cylinder.class, Cube.class, Prism.class};
++    startActivity(new Intent(MainActivity.this, screens[position]));
+ }
+
+ // Sphere.java
+-    int r = Integer.parseInt(radius);
+-    double volume = (4 / 3) * 3.14159 * r * r * r;
+-    result.setText("V = " + volume + " m^3");
++    Double r = Numbers.read(sphere_radius);
++    if (r == null) return;
++    double volume = 4.0 / 3 * Math.PI * r * r * r;
++    result.setText(String.format(java.util.Locale.US, "V = %.2f m^3", volume));
+
+ // Cube.java
+-    int s = Integer.parseInt(side);
++    Double s = Numbers.read(cube_side);
++    if (s == null) return;
+     double volume = s * s * s;
+
+ <!-- each EditText in the four calculator layouts -->
++    android:inputType="numberDecimal"
+```
+
+- **One screen per tap:** the array lists the four classes in the same order as the shapes in the grid, so `screens[position]` is the screen for the tapped tile.
+- **No whole-number steps:** `4.0 / 3` is a `double` division, and reading every field as a `double` makes every product a `double` one, so nothing wraps. 📘 `Math.PI` is "The `double` value that is closer than any other to *pi*", which replaces the typed-in 3.14159.
+- **Input:** `numberDecimal` gives a number keyboard with a decimal point, as in part 1, and `Numbers.read` handles whatever still gets through.
+
+![Three screenshots of the Sphere screen with radius 3. Left, before the fix: V = 84.82292999999999 m^3, wrapped over three lines. Middle, after the fix: V = 113.10 m^3. Right, after the fix with the field emptied: the field shows a red error mark and the message Enter a number, and the previous result is still shown below.](/images/app-development/android-apps/android-volume-area/after-the-fix.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Tap the Sphere tile | Prism on top; five activities on the stack | Sphere on top; two activities on the stack |
+| Sphere, radius 3 | V = 84.82292999999999 m^3 | V = 113.10 m^3 |
+| Cube, side 1300 | V = -2.097967296E9 m^3 | V = 2197000000.00 m^3 |
+| Cube, side 2.5 | 📘 `NumberFormatException` (seen on the Prism screen) | V = 15.63 m^3 |
+| Sphere, empty field | `NumberFormatException`, app closes | "Enter a number" on the field; 0 crash lines in the log |
+| Cylinder r 2, h 5 / Prism 2.5 × 2 × 2 | 62.8318 / crash | 62.83 / 10.00 |
+
+As in part 1, an error leaves the previous result on screen. Clearing it in the same `if` would make the screen consistent.
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code and build it.** ✅ `git clone https://github.com/vineetganti/VolumeAreaApp.git`, then build as in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). Or open it in Android Studio 📘.
+2. **Install and start it.** ✅ `adb install -r app\build\outputs\apk\debug\app-debug.apk`, then start `com.example.volumeareaapp` with the `monkey` line from part 1.
+3. **Tap Sphere.** ✅ Read the title, then run `adb shell dumpsys activity activities` and look for the lines starting `* Hist`.
+4. **Press Back three times** ✅ to reach the Sphere screen, and try radius 1 and 3.
+5. **Overflow the cube.** ✅ Back once more from Sphere is the grid; from the Cube screen try 1290 and then 1300.
+6. **Crash it.** ✅ Run `adb logcat -c`, tap Calculate with an empty field, then `adb logcat -d -s AndroidRuntime:E`.
+7. **Apply the fix.** ✅ Add `Numbers.java`, make the changes above in all five activities and four layouts, rebuild, and repeat steps 3 to 6.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Every tile opens the same screen | Several `startActivity` calls in one handler; the last one is on top | Start one activity, chosen by `position` |
+| Back goes through screens you never chose | The extra activities are on the back stack | The same fix |
+| A formula with a fraction is too small | `4 / 3` is integer division: 1 | `4.0 / 3` |
+| A big result comes out negative | `int` multiplication wrapped past 2,147,483,647 | Compute in `double` (or `long`) |
+| The app closes on an empty or decimal field | `Integer.parseInt` throws `NumberFormatException` | Parse as `double`, catch the exception, and set `inputType` |
+| `addView ... is not supported in AdapterView` | `inflate(layout, parent, true)` inside `getView` | `false`: the grid adds the view itself |
+| Results like 84.82292999999999 | Printing a `double` as it is | `String.format("%.2f", ...)` |
+
+## What I learned
+
+- **Code a compiler accepts can still be wrong.** The build had no warnings, and three of the four bugs were arithmetic and logic.
+- **The readme was right where it looked, and the bugs were where it didn't.** It found the four `startActivity` calls; the run found the sphere, the cube and the crashes.
+- **Test the boundaries, not just the happy path.** 2 × 3 × 4 = 24 proved nothing. Radius 1, side 1300 and an empty field found the bugs.
+- **Check the reason as well as the result.** "Passing `true` causes an error" was true, but the reason the readme gave wasn't.
+- **Copy-pasted screens copy their bugs.** The prism multiplies `int`s like the cube does, and the cylinder and prism screens still call their button `btnCube1`.
+
+## What I'd do differently
+
+- Give each `Shape` the class it opens, so the grid and the screens can't get out of order.
+- Use one calculator activity with a formula per shape, instead of four near-identical copies.
+- Write unit tests for the four formulas with known answers (a unit sphere is 4.18879...), which would have caught `4 / 3` at once.
+- Switch the grid to `RecyclerView` with a `GridLayoutManager`, as in part 3.
+
+## Summary
+
+The Volume and area app shows a `GridView` of four shapes through an `ArrayAdapter` whose `getView()` reuses old tiles with `convertView` and keeps a ViewHolder on each tile with `setTag`. Each shape opens its own calculator activity through an explicit intent. Built again and run on an Android 17 emulator, the click handler started all four calculators at once, so every tap showed Prism and Back walked through the rest, as the readme had predicted. The run also found what the readme didn't: `(4 / 3)` is 1, so spheres were 25% too small; `s * s * s` overflows an `int`, so a cube of side 1300 had a negative volume; and `Integer.parseInt` closed the app on an empty field or "2.5". The readme's explanation of `inflate(..., true)` was corrected: an `AdapterView` refuses `addView` outright. Choosing the screen by position, reading `double`s through a small helper, `4.0 / 3` with `Math.PI`, and `numberDecimal` fields fixed all of it on a local copy.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **GridView** | A scrolling grid of views from an adapter | The shapes |
+| **ArrayAdapter** | An adapter backed by a list; you write `getView` | `MyCustomAdapter` |
+| **`convertView`** | An old view handed back for reuse | `getView` |
+| **ViewHolder with `setTag`** | Keep the found views on the view itself | `MyViewHolder` |
+| **`attachToRoot`** | Whether `inflate` adds the view to `root` | `inflate(..., false)` |
+| **AdapterView** | A view whose children come only from its adapter | The `addView` crash |
+| **Explicit intent** | Names the activity class to open | One per shape |
+| **Back stack** | The activities in a task, newest on top | Bug 1 |
+| **Integer division** | `int / int` drops the fraction | `4 / 3` |
+| **Integer overflow** | An `int` result past 2,147,483,647 wraps around | 1300³ |
+| **`NumberFormatException`** | Thrown when text isn't a number of the right kind | Empty field, "2.5" |
+
+### Test yourself
+
+<details>
+<summary>The readme already said the handler opens four screens. What did the emulator add?</summary>
+
+What the user sees and what Back does. Tapping any tile shows Prism, because it was started last and is on top of the stack, and Back walks through Cylinder, Cube and Sphere before reaching the grid. The back stack dump shows all five activities.
+
+</details>
+
+<details>
+<summary>Why does radius 1 make the sphere bug easy to see?</summary>
+
+With the bug, the volume is π r³, and r = 1 makes it π, so the app prints 3.14159, the constant from the code. The right answer is 4/3 π, about 4.18879. Any radius is off by the same 25%, but at r = 1 you can recognise the number.
+
+</details>
+
+<details>
+<summary>`volume` is a double. Why does 1300 still come out negative?</summary>
+
+Java works out `s * s * s` first, with the types of `s`, which is an `int`, and only then stores the result in the `double`. 1300³ is 2,197,000,000, past the `int` maximum of 2,147,483,647, so the multiplication wraps to −2,097,967,296 before the `double` ever sees it.
+
+</details>
+
+<details>
+<summary>What happens in getView when convertView is not null, and why is that cheaper?</summary>
+
+The tile was made earlier and is being reused, so the adapter skips inflating the layout and the two `findViewById` calls. It takes the ViewHolder back with `getTag()` and only sets the new name and image.
+
+</details>
+
+<details>
+<summary>Passing true for attachToRoot crashed the app. Why, exactly?</summary>
+
+`inflate` tried to add the new tile to `parent`, the `GridView`, with `addView`. A `GridView` is an `AdapterView`, which doesn't support `addView`: it throws `UnsupportedOperationException` the first time, because its children may only come from its adapter.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/VolumeAreaApp](https://github.com/vineetganti/VolumeAreaApp).
+- **Android:** [`GridView`](https://developer.android.com/reference/android/widget/GridView), [`Adapter.getView`](https://developer.android.com/reference/android/widget/Adapter#getView(int,%20android.view.View,%20android.view.ViewGroup)), [`LayoutInflater.inflate`](https://developer.android.com/reference/android/view/LayoutInflater#inflate(int,%20android.view.ViewGroup,%20boolean)), [`AdapterView.OnItemClickListener`](https://developer.android.com/reference/android/widget/AdapterView.OnItemClickListener), [`AdapterView`](https://developer.android.com/reference/android/widget/AdapterView), [Tasks and the back stack](https://developer.android.com/guide/components/activities/tasks-and-back-stack)
+- **Java:** [`Integer.parseInt` and `Integer.MAX_VALUE`](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Integer.html), [`Math.PI`](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Math.html#PI)

@@ -1,0 +1,21 @@
+{
+  "steps": [
+    {
+      "from": "MainActivity",
+      "to": "SecondActivity",
+      "label": "explicit Intent",
+      "type": "request"
+    },
+    {
+      "from": "SecondActivity",
+      "to": "Android",
+      "label": "ACTION_SEND",
+      "type": "request"
+    },
+    {
+      "from": "Android",
+      "to": "the app you pick",
+      "type": "request"
+    }
+  ]
+}

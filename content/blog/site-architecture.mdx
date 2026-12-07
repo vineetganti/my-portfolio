@@ -351,6 +351,21 @@ Every change to the site is logged here under the day it was made, oldest first.
 | **Change** | **Nuggets moved into the hero.** The header lost its Nuggets link; the nuggets now scroll in a card under the intro on the home page, filling the space beside the flash cards and the chart, and the card links to `/notes`. The phone header no longer overflows ([part 4](/blog/site-notes-and-feeds)) |
 | **Change** | **Second brain renamed to Memex.** The page moved to `/memex`, with a line at the top on where the name comes from; `/second-brain` and its feed answer 308 to the new addresses. Code names (`second-brain/`, `SECOND_BRAIN_*`, the Blob folder) are unchanged ([part 8](/blog/site-second-brain-page)) |
 
+### 2026-12-06
+
+| Type | Change |
+| --- | --- |
+| **Content** | **A new App Development section**: all eleven parts of [Android, one app at a time](/blog/series/android-apps), from [Currency converter](/blog/android-currency-converter) to [Chat](/blog/android-chat), and a first iOS screen, [I Am Poor](/blog/ios-i-am-poor). Each Android app was built again and run on an Android 17 emulator, the readme's claims were checked against the run, and the bugs found were fixed and re-tested on a local copy |
+| **Feature** | `draw.mjs` also draws the Android diagrams, and `scripts/build-log/android-callouts.mjs` writes that series list, showing the parts not written yet without a link |
+| **Feature** | **Series with planned parts.** A series can set `parts` in `src/lib/sections.ts`. Its posts then read "Part 6 of 11" from their `seriesOrder`, instead of "Part 2 of 2" from the posts written so far, and its cards say "2 of 11 parts" |
+
+### 2026-12-07
+
+| Type | Change |
+| --- | --- |
+| **Content** | **[Building ultxt](/blog/series/building-ultxt)**, three parts on my own messenger project: [the plan and the skeleton](/blog/ultxt-plan-and-skeleton), [identity and relay](/blog/ultxt-identity-and-relay) and [the MVP screens](/blog/ultxt-mvp-screens). Each builds what the project's readme gives, runs it, and fixes what breaks on a local copy |
+| **Content** | **A project card for ultxt**, the only app in the section with one, linking the series and the repo |
+
 ## What's next
 
 - Tags are still free-form and a little inconsistent. A small fixed list would make them a better filter.

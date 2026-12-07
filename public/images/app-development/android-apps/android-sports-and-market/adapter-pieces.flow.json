@@ -1,0 +1,30 @@
+{
+  "steps": [
+    {
+      "from": "List<Sport>",
+      "to": "CustomAdapter",
+      "type": "data"
+    },
+    {
+      "from": "RecyclerView",
+      "to": "CustomAdapter",
+      "type": "request"
+    },
+    {
+      "from": "CustomAdapter",
+      "to": "RecyclerView",
+      "type": "data"
+    },
+    {
+      "from": "SportsViewHolder",
+      "to": "ItemClickListener",
+      "label": "tap",
+      "type": "request"
+    },
+    {
+      "from": "ItemClickListener",
+      "to": "Toast",
+      "type": "request"
+    }
+  ]
+}

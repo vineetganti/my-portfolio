@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "from": "name field",
+      "to": "contact",
+      "label": "setName()",
+      "type": "data"
+    },
+    {
+      "from": "contact",
+      "to": "Save button",
+      "label": "getName()",
+      "type": "data"
+    }
+  ]
+}

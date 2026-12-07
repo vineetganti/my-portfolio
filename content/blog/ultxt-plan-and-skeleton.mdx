@@ -1,0 +1,328 @@
+---
+title: "ultxt, part 1: a 2,330-line plan, a 246-line skeleton, and three stops before it ran"
+description: "Part 1 of Building ultxt, a private messenger where a PIN made from a key on your phone takes the place of a phone number. The repo holds a step-by-step build guide and the first files of the app. Built and run on an Android 17 emulator, it stopped three times: a library that isn't on Maven Central, an Application class the manifest names but the repo doesn't have, and a 16 KB page size warning for four native libraries."
+date: "2026-12-07"
+section: "app-development"
+series: "building-ultxt"
+seriesOrder: 1
+tags: ["Android", "Kotlin", "Jetpack Compose", "Gradle", "ultxt"]
+---
+
+**ultxt** is a messenger I'm building. You sign up with nothing: no phone number, no email. The phone makes a cryptographic key pair, and your address is a short PIN worked out from the public half, like `K7·W2·9Q`. You give the PIN to people you trust, they add you, and the two of you accept each other before anything can be sent.
+
+I started learning app development on Udemy, with the small apps in [Android, one app at a time](/blog/series/android-apps). ultxt is my own project, not a course app, and it's where I'm putting that to use. The repo is [github.com/vineetganti/project_ultxt](https://github.com/vineetganti/project_ultxt). Right now it holds a long `readme.md`, a build guide from an empty project to a first working version, and the first files of the app. This series builds what the guide gives, runs it, and fixes what breaks. The guide opens with the design it's building towards:
+
+> - **Teal identity color** `#0D9E7E` — calm authority, not anxious red
+> - **PIN format** `K7·W2·9Q` — three pairs of alphanumerics joined by middle dots
+> - **Phone numbers? Never. Email? Never.** PIN is the whole identity.
+> - **Guardian recovery** — 2-of-3 trusted contacts hold encrypted shards
+> - **Mutual handshake** before any chat begins — kills spam structurally
+> - **Ephemeral messages** — disappear after 24 hours by default
+
+<Callout type="note" title="TL;DR">
+
+- **The plan:** the readme is 2,330 lines. Setup and a design system first, then three phases: learning (4 to 6 weeks), the plumbing (identity, seed phrase, relay server, encrypted messages; 6 to 8 weeks) and seven screens (6 to 8 weeks).
+- **The repo:** one commit, 23 May 2026. 246 lines of Kotlin: the identity code from Phase 2, the theme, and Android Studio's "Hello Android!" screen. The design-system files and `Theme.kt` match the readme exactly.
+- **Stop 1:** ✅ the build failed: `Could not find io.github.novacrypto.bip:BIP39:2019.01.27`. It isn't on Maven Central or Google's Maven under that name or `io.github.novacrypto:BIP39`. Nothing uses it yet, so the line was commented out, and the build passed in 43 seconds.
+- **Stop 2:** ✅ the app crashed at launch with `ClassNotFoundException`. The manifest names `UltxtApplication`, and the repo has no such class. The readme has it, in Phase 3.
+- **Stop 3:** ✅ every launch then showed a dialog: "This app isn't 16 KB compatible", naming four native libraries (SQLCipher, JNA, libsignal and libsodium).
+- **The fix, tested on a local copy:** comment out BIP39, add the readme's `UltxtApplication`, update JNA to 5.19.1 and lazysodium to 5.2.0, and leave libsignal and SQLCipher out until code uses them. ✅ No dialog, and identities still generate. The repo on GitHub is unchanged.
+
+</Callout>
+
+<Callout type="info" title="Building ultxt">
+
+1. **The plan and the skeleton** (this post): a 2,330-line build guide, a 246-line repo, and three stops before the app ran.
+2. [Identity and relay](/blog/ultxt-identity-and-relay): a PIN made from a public key, a relay server anyone could listen to, and fixing both.
+3. [The MVP screens](/blog/ultxt-mvp-screens): the guide's seven screens pasted in and run, a black screenshot, and buttons that did nothing.
+
+Each post builds what the readme gives, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only.
+
+</Callout>
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as the [Android series](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px. Claude Code drove the emulator with `adb`, read the screen with `uiautomator dump`, and read the errors with `adb logcat`.
+
+- **✅ ran:** built and run on that emulator on 6 and 7 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+Four builds were run, each on a local branch: the repo as on GitHub; with the BIP39 line commented out; with the readme's `UltxtApplication` added; and with newer JNA and lazysodium. They were tested on a local copy, not pushed. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: a messenger that doesn't know who you are
+
+Most messengers find you by your phone number. That's convenient, and it also means the service holds a list linking every account to a real person. ultxt's plan is to hold nothing of the kind. The phone makes the identity, the PIN is derived from it, and a relay server passes along messages it can't read, addressed to PINs it can't tie to anyone. The readme puts it like this:
+
+> Phone numbers and emails are databases waiting to be subpoenaed. A device-generated keypair means the relay server literally cannot link your messages to "you" in the real world.
+
+This first post is only about getting the repo to run. The identity and the relay are [part 2](/blog/ultxt-identity-and-relay), and the screens are [part 3](/blog/ultxt-mvp-screens).
+
+<Callout type="analogy" title="A full set of drawings, and a foundation">
+
+The readme is the architect's full set of drawings: every room, every socket, even the paint colours. The repo is the plot with the foundation poured, the paint swatches pinned up, and one room framed. Before building more, you check that what's poured matches the drawings and can bear weight. Here, that meant building it and switching it on.
+
+</Callout>
+
+## Setup
+
+### What the plan covers
+
+![The readme's plan next to the repo. Setup: the project with its dependencies, nine XML design files and Theme.kt are all in the repo. Phase 1, four to six weeks of learning Kotlin, Compose and navigation, leaves no code behind. Phase 2, six to eight weeks: step 1, the identity code, is in the repo; step 2 the seed phrase, step 3 the relay server and step 4 the encrypted message flow are only in the readme. Phase 3, six to eight weeks: the seven screens, the navigation that wires them and the Application class are only in the readme, although the manifest already names the Application class. In all, 246 lines of Kotlin in the repo against a 2,330-line readme.](/images/app-development/building-ultxt/ultxt-plan-and-skeleton/plan.svg)
+
+Each step in the readme follows the same pattern: what we're building, why, the XML, the Kotlin, and "what success looks like". Phase 1 is pure learning, a few weeks each on Kotlin, Compose, and navigation with a ViewModel. Phases 2 and 3 are code you paste and adapt. The readme ends with an estimate: "in 4–5 months you have a private messenger that is genuinely yours."
+
+### What the repo holds
+
+| File | Lines | What it is |
+|---|---|---|
+| `readme.md` | 2,330 | the build guide |
+| `identity/KeyManager.kt` | 59 | makes the key pair and the PIN (Phase 2, step 1) |
+| `identity/IdentityStore.kt` | 48 | keeps them in encrypted preferences (Phase 2, step 1) |
+| `ui/theme/Theme.kt` | 50 | the teal palette as Compose colours |
+| `ui/theme/Color.kt`, `Type.kt` | 43 | Android Studio's template files, not used by the theme |
+| `MainActivity.kt` | 46 | Android Studio's "Hello Android!" screen |
+| `res/values/*.xml`, `res/drawable/*.xml` | | colours, sizes, strings, themes, the splash and two chat bubbles |
+
+The Kotlin comes to 246 lines. I compared the setup files with the readme, ignoring blank lines: `colors.xml`, `dimens.xml`, `strings.xml`, `themes.xml`, the three drawables, `data_extraction_rules.xml` and `Theme.kt` are identical. `AndroidManifest.xml` differs by one line. The readme's version uses `tools:targetApi` without declaring the `tools` namespace, and the repo's adds `xmlns:tools`.
+
+Two settings differ from the readme on purpose or by accident. The readme says "Minimum SDK: **API 26 (Android 8.0)**", and the repo has `minSdk = 24`. The readme's dependency list has `kapt("androidx.room:room-compiler:2.6.1")`, and the repo has it commented out, since the project doesn't apply the kapt plugin. Room isn't used yet, so neither matters today. 📘
+
+## The ideas, shown on this repo
+
+### One palette, written twice
+
+The design system is in XML resources, and the screens are Jetpack Compose, which doesn't read colour resources by itself. So the palette exists twice: once in `colors.xml` for the window and splash, and once in `Theme.kt` for Compose.
+
+```kotlin title="ui/theme/Theme.kt (shortened)"
+// Teal palette — must match colors.xml exactly
+object UltxtColors {
+    val TealPrimary = Color(0xFF0D9E7E)
+    val TealSoft = Color(0xFF9FE1CB)
+    val TealLight = Color(0xFFE1F5EE)
+    val TealDark = Color(0xFF085041)
+    val SurfacePrimary = Color(0xFFFFFFFF)
+    val TextPrimary = Color(0xFF0A0A0A)
+    val StatusRead = Color(0xFF0D9E7E)
+    // and 11 more
+}
+```
+
+The comment is the only thing keeping the two copies in step. The screens in part 3 use `UltxtColors` directly rather than `MaterialTheme.colorScheme`, so nothing follows the phone's dark mode either. `colors.xml` has two dark colours, `dark_surface` and `dark_notch`, but its comment says they're for the mockups' dark phone body. 📘
+
+### Every dependency for the whole plan, up front
+
+The readme's Setup step puts the dependencies for all three phases into `build.gradle.kts` on day one: Compose and navigation; lazysodium and JNA for key pairs; libsignal for encrypted messages; security-crypto for encrypted preferences; Room and SQLCipher for an encrypted database; BIP39 for a seed phrase; Retrofit and OkHttp; biometrics; and ZXing for QR codes. The 246 lines in the repo use three of them directly: Compose, lazysodium and security-crypto. Every other one still has to download, resolve and be packaged before "Hello Android!" can run, which is how two of the three stops below happened.
+
+### The Application class
+
+An app can name its own subclass of `Application` in the manifest, and Android creates it before anything else. The [manifest reference](https://developer.android.com/guide/topics/manifest/application-element) says of `android:name`:
+
+> The fully qualified name of an `Application` subclass implemented for the application. When the application process is started, this class is instantiated before any of the application's components.
+
+It also says "The subclass is optional. Most applications don't need one." Naming one that doesn't exist isn't optional, though. The process can't start.
+
+### Native libraries and 16 KB pages
+
+Four of the dependencies carry C code compiled into `.so` files, one set per processor type: libsodium (inside lazysodium), JNA's `libjnidispatch`, libsignal's `libsignal_jni` and SQLCipher's `libsqlcipher`. Android has started running on devices whose memory pages are 16 KB rather than 4 KB, and an `.so` has to be built with its segments aligned for that. The [page sizes guide](https://developer.android.com/guide/practices/page-sizes) says:
+
+> If your app uses any NDK libraries, either directly or indirectly through an SDK, then you will need to rebuild your app for it to work on these 16 KB devices.
+
+You can't rebuild a library you download, so the fix is a version whose authors already did.
+
+## What the emulator showed
+
+### Stop 1: a library Gradle can't find
+
+```text title="./gradlew assembleDebug, the repo as on GitHub (✅)" output
+* What went wrong:
+Execution failed for task ':app:processDebugNavigationResources'.
+> Could not resolve all files for configuration ':app:debugRuntimeClasspath'.
+   > Could not find io.github.novacrypto.bip:BIP39:2019.01.27.
+     Searched in the following locations:
+       - https://dl.google.com/dl/android/maven2/io/github/novacrypto/bip/BIP39/2019.01.27/BIP39-2019.01.27.pom
+       - https://repo.maven.apache.org/maven2/io/github/novacrypto/bip/BIP39/2019.01.27/BIP39-2019.01.27.pom
+
+BUILD FAILED in 2s
+```
+
+The project looks in Google's Maven and Maven Central, and the library is in neither. ✅ I also asked Maven Central for `io/github/novacrypto/BIP39/maven-metadata.xml`, without the `.bip`, and got a 404. Nothing in the repo imports it, since the seed phrase is Phase 2, step 2, so I commented the line out. ✅ `BUILD SUCCESSFUL in 43s`.
+
+### Stop 2: the Application class that isn't there
+
+The app installed and crashed before drawing anything. The screen showed "ultxt keeps stopping", over the teal circle of the splash screen.
+
+```text title="adb logcat at launch (✅, the install path shortened)" output
+FATAL EXCEPTION: main
+java.lang.RuntimeException: Unable to instantiate application com.ultxt.app.UltxtApplication package com.ultxt.app
+Caused by: java.lang.ClassNotFoundException: Didn't find class "com.ultxt.app.UltxtApplication" on path: DexPathList[[zip file "/data/app/…/base.apk"], …]
+```
+
+`AndroidManifest.xml` has `android:name=".UltxtApplication"`, copied from the readme's Setup step. The class itself is near the end of the readme, after Phase 3's screens, under "The Application Class: `UltxtApplication.kt`". The repo has the manifest line and not the class.
+
+### Stop 3: four libraries that aren't 16 KB aligned
+
+With the readme's class added, every launch opened this dialog over "Hello Android!":
+
+```text title="The dialog, read with uiautomator dump (✅)" output
+Android App Compatibility
+
+This app isn't 16 KB compatible. ELF alignment check failed. This app will be run using page size compatible mode. For best compatibility, please recompile the application with 16 KB support. For more information, see https://developer.android.com/16kb-page-size
+
+The following libraries are not 16 KB aligned:
+
+• lib/x86_64/libsqlcipher.so : LOAD segment not aligned
+• lib/x86_64/libjnidispatch.so : LOAD segment not aligned
+• lib/x86_64/libsignal_jni.so : LOAD segment not aligned
+• lib/x86_64/libsodium.so : LOAD segment not aligned
+```
+
+![Three screenshots from the emulator. Left: the dialog ultxt keeps stopping, with App info and Close app, over a dimmed screen with the teal splash circle behind it. Middle: the Android App Compatibility dialog saying the app isn't 16 KB compatible and listing libsqlcipher.so, libjnidispatch.so, libsignal_jni.so and libsodium.so as LOAD segment not aligned, over a dimmed Hello Android! Right: Hello Android! in the top-left corner of a white screen, below the status bar.](/images/app-development/building-ultxt/ultxt-plan-and-skeleton/launch.webp)
+
+OK let the app run, and the dialog came back on the next launch. Two of the four libraries, libsignal and SQLCipher, aren't used by any code in the repo. They're in the APK only because the dependency list has them.
+
+### Around the edges
+
+- ✅ The status bar was transparent on every screen, never the teal or white that `themes.xml` asks for with `android:statusBarColor`. The app targets SDK 36, and the [edge-to-edge guide](https://developer.android.com/develop/ui/views/layout/edge-to-edge) says: "Once you target SDK 35 or higher on a device running Android 15 or higher, your app is displayed edge-to-edge." Part 3 shows what that does to the screens.
+- 📘 The repo's `MainActivity` handles that already, with `enableEdgeToEdge()` and the `Scaffold`'s inner padding, which is why "Hello Android!" sits below the status bar. That's Android Studio's template. The readme's screens in part 3 don't keep it.
+
+## The fix, tested on a local copy
+
+```diff title="app/build.gradle.kts"
+-    implementation("com.goterl:lazysodium-android:5.1.0@aar")
+-    implementation("net.java.dev.jna:jna:5.13.0@aar")
++    implementation("com.goterl:lazysodium-android:5.2.0@aar")
++    implementation("net.java.dev.jna:jna:5.19.1@aar")
+ …
+-    implementation("org.signal:libsignal-android:0.33.0")
++    // implementation("org.signal:libsignal-android:0.33.0")   // unused so far
+ …
+-    implementation("net.zetetic:android-database-sqlcipher:4.5.4")
++    // implementation("net.zetetic:android-database-sqlcipher:4.5.4")   // unused so far
+ …
+-    implementation("io.github.novacrypto.bip:BIP39:2019.01.27")
++    // implementation("io.github.novacrypto.bip:BIP39:2019.01.27")   // not on Maven Central; unused so far
+```
+
+```kotlin title="app/src/main/java/com/ultxt/app/UltxtApplication.kt (from the readme, unchanged)"
+package com.ultxt.app
+
+import android.app.Application
+import com.goterl.lazysodium.SodiumAndroid
+
+class UltxtApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        // Force libsodium native libs to load early
+        SodiumAndroid()
+    }
+}
+```
+
+| | As on GitHub | After the fix |
+|---|---|---|
+| Build | ✅ failed: BIP39 not found | ✅ `BUILD SUCCESSFUL` |
+| Launch | ✅ crashed: `ClassNotFoundException` | ✅ opens |
+| 16 KB dialog | ✅ on every launch, 4 libraries | ✅ none |
+| Identity generation with lazysodium 5.2.0 | | ✅ works (part 3's screens made PINs with it) |
+
+To be sure the dialog hadn't simply been switched off, I reinstalled the build with the old libraries over the fixed one. ✅ The dialog came back, listing the same four libraries. Then I installed the fixed build again: ✅ no dialog.
+
+Two things I tried didn't work, and they're why libsignal and SQLCipher are commented out rather than updated:
+
+- ✅ **libsignal 0.86.5**, the newest on Maven Central, failed the build with "Dependency 'org.signal:libsignal-android:0.86.5' requires core library desugaring to be enabled". With desugaring turned on, it failed again in the dexing step: "Attempt to create a global synthetic for 'Record desugaring' without a global-synthetics consumer." That belongs with the messaging code in part 2's step 4, so it can wait.
+- 📘 **SQLCipher** has moved to a new artifact, `net.zetetic:sqlcipher-android` (4.21.0 is the newest), with a different package name from the one the readme's database code imports. I didn't get as far as testing its alignment.
+
+## Reproduce this yourself
+
+1. Clone [project_ultxt](https://github.com/vineetganti/project_ultxt) and open it in Android Studio, or use the Gradle wrapper with Android Studio's JDK.
+2. Build it: `./gradlew assembleDebug`. Expect the BIP39 error.
+3. Comment out the BIP39 line in `app/build.gradle.kts` and build again.
+4. Install and start it: `adb install -r app/build/outputs/apk/debug/app-debug.apk`, then `adb shell monkey -p com.ultxt.app -c android.intent.category.LAUNCHER 1`. Expect "ultxt keeps stopping", and `adb logcat | grep -A2 "FATAL EXCEPTION"` to show the `ClassNotFoundException`.
+5. Add `UltxtApplication.kt` from the readme, build, install and start. Expect the 16 KB dialog. It appears on a device or emulator image that checks alignment. Mine was Android 17 (API 37).
+6. Make the four dependency changes in the diff above, build, install and start. Expect "Hello Android!" with no dialog.
+
+## Things that can trip you up
+
+| What you see | Why | What to do |
+|---|---|---|
+| `Could not find io.github.novacrypto.bip:BIP39:2019.01.27` | it isn't on Maven Central or Google's Maven | leave it out until the seed phrase step, then find a library that is published |
+| "ultxt keeps stopping" before any screen | the manifest names `UltxtApplication`, which isn't in the repo | add the class from the readme, or remove `android:name` until you need it |
+| the 16 KB dialog on every launch | native libraries built for 4 KB pages | newer JNA and lazysodium; leave unused native libraries out |
+| libsignal 0.86.5: "requires core library desugaring" | newer libsignal uses newer Java APIs | turn on desugaring, then expect the record-desugaring error above; test it on its own branch |
+| `kapt(...)` is commented out in the repo | the kapt plugin isn't applied, and Room isn't used yet | add the Room compiler with KSP when the database arrives |
+| the status bar isn't teal | apps targeting SDK 35 or higher draw edge to edge | pad the content instead; part 3 shows how |
+
+## What I learned
+
+- **Run the skeleton before building on it.** All three stops happened before a single feature, and two came from files that look finished: a dependency list and a manifest line.
+- **A manifest entry is a promise.** `android:name` on `<application>` says "create this class first", and if the class isn't there, nothing runs.
+- **Every dependency is a cost now, not later.** Libraries that no code uses still have to resolve, still get packaged, and can still trigger warnings for the whole app.
+- **Native code ages differently.** Kotlin libraries keep working for years. A `.so` built before 16 KB pages needs a new release from its authors.
+
+## What I'd do differently
+
+- Add dependencies with the step that uses them, not all at once on day one. The readme's phases would make that easy: identity first, then the relay, then messaging.
+- Keep the palette in one place: either generate `UltxtColors` from `colors.xml`, or keep only the few colours the window needs in XML.
+- Pick libraries that are published and maintained before writing the plan around them, especially for the seed phrase, which part 2 shows has a design problem as well.
+- Give the theme a dark version from the start. Adding it later means touching every screen that uses `UltxtColors` directly.
+
+## Summary
+
+The readme is a careful, complete plan, and the repo is its first few days: a design system that matches it exactly, the identity code, and Android Studio's starter screen. Building it found three stops: a library that can't be downloaded, an Application class the manifest asks for and the repo doesn't have, and native libraries built for 4 KB pages. Commenting out what isn't used yet, adding the readme's class and updating two libraries got it running cleanly. [Part 2](/blog/ultxt-identity-and-relay) looks at what the identity code actually produces.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+|---|---|---|
+| Design system in resources | colours, sizes and strings in XML, used everywhere | the nine setup files, identical to the readme |
+| Compose theme | the same palette as Kotlin values | `Theme.kt`, a second copy kept in step by a comment |
+| Gradle dependency resolution | every declared library must be found in a repository | stop 1, BIP39 |
+| `Application` subclass | created before any activity, named in the manifest | stop 2, `UltxtApplication` |
+| Native libraries | compiled C code inside `.so` files, per processor type | libsodium, JNA, libsignal, SQLCipher |
+| 16 KB page size | `.so` segments must be aligned for 16 KB pages | stop 3, the compatibility dialog |
+| Edge-to-edge | apps targeting SDK 35 or higher draw under the system bars | the status bar ignoring `statusBarColor` |
+
+### Test yourself
+
+<details>
+<summary>The repo's code uses three of the dependencies. Why did a fourth one, which nothing imports, stop the build?</summary>
+
+Gradle resolves every declared dependency before it builds, whether code uses it or not. `io.github.novacrypto.bip:BIP39:2019.01.27` isn't in Google's Maven or Maven Central, so resolution failed and nothing was compiled.
+
+</details>
+
+<details>
+<summary>The app crashed before showing anything, not even the splash content. What was Android trying to do?</summary>
+
+Create the `Application` subclass the manifest names, `com.ultxt.app.UltxtApplication`. That happens when the process starts, before any activity, and the class wasn't in the APK, so the result was `ClassNotFoundException` and "ultxt keeps stopping".
+
+</details>
+
+<details>
+<summary>Two of the four libraries in the 16 KB dialog weren't used by any code. Why were they in the app at all?</summary>
+
+Because they were declared in `build.gradle.kts`. Gradle packages every declared library's `.so` files into the APK whether or not code calls them, and Android checks every `.so` it finds.
+
+</details>
+
+<details>
+<summary>How do you know the dialog went away because of the new libraries, and not because it had been switched off?</summary>
+
+The dialog has a "Don't Show Again" button. I only ever pressed OK, and to check, I reinstalled the build with the old libraries over the fixed one. The dialog came back with the same four libraries. The fixed build, installed again, showed none.
+
+</details>
+
+<details>
+<summary>`themes.xml` sets the status bar to teal on the splash screen and white elsewhere. Why was it transparent?</summary>
+
+The app targets SDK 36, and on Android 15 and higher, apps that target SDK 35 or higher are displayed edge to edge: they draw under a transparent status bar, and the colour setting no longer applies. The screens have to leave room for the bar themselves.
+
+</details>
+
+## Sources
+
+- **The project:** [vineetganti/project_ultxt](https://github.com/vineetganti/project_ultxt), its `readme.md` and files, as of the one commit on 23 May 2026.
+- **Android:** [the `<application>` element](https://developer.android.com/guide/topics/manifest/application-element), [support 16 KB page sizes](https://developer.android.com/guide/practices/page-sizes), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge)
+- **Libraries:** [lazysodium-android](https://github.com/terl/lazysodium-android), [JNA](https://github.com/java-native-access/jna), [libsignal](https://github.com/signalapp/libsignal), [SQLCipher for Android](https://github.com/sqlcipher/sqlcipher-android), and [Maven Central](https://central.sonatype.com/) for what is and isn't published

@@ -73,12 +73,12 @@ Three layers, each with one job:
 
 | Layer | Answers | Set in | Examples |
 | --- | --- | --- | --- |
-| **Section** | Which shelf is this on? | `section:` in frontmatter, defined in `src/lib/sections.ts` | AI & LLMs, Systems & Engineering, Data Engineering, Build Logs, Essays & Ideas |
-| **Series** | What's the reading order? | `series:` and `seriesOrder:` in frontmatter | LLM Architectures (6 posts), Agentic AI (14), MIT Distributed Systems (1 so far) |
+| **Section** | Which shelf is this on? | `section:` in frontmatter, defined in `src/lib/sections.ts` | AI & LLMs, Systems & Engineering, Data Engineering, App Development, Build Logs, Essays & Ideas |
+| **Series** | What's the reading order? | `series:` and `seriesOrder:` in frontmatter | LLM Architectures (6 posts), Agentic AI (14), Database Engineering (14), Data Engineering SQL (6), Building this site (9), Android, one app at a time (11), Building ultxt (3), MIT Distributed Systems (1 so far) |
 | **Tag** | What is it about, in detail? | `tags:` in frontmatter | Strands, MCP, Rust |
 
 - `/blog` shows every section, every series and the latest posts. `/blog/topic/<section>` and `/blog/series/<series>` list one section or series.
-- A series post shows "Part N of M" in its header and previous/next links at the end.
+- A series post shows "Part N of M" in its header and previous/next links at the end. A series published before all its parts exist sets `parts` in `src/lib/sections.ts`: its posts then show their `seriesOrder` against the planned total ("Part 6 of 11"), the series cards say "2 of 11 parts", and previous/next still link only to posts that exist.
 - **A new kind of writing** (career, books, anything non-technical) can go in *Essays & Ideas* with a tag. Add a new section only once three or more posts need it: it is one entry in `src/lib/sections.ts`, with no route or component changes. A missing or unknown `section` falls back to *Essays & Ideas*.
 
 ### Writing a post
@@ -127,6 +127,12 @@ The 14 `db-*` posts are written by hand, but what they show is recorded. `script
 
 The nine-part *Building this site* series (`site-*` and `second-brain-pipeline`) explains the site one feature at a time and replaced the single `how-this-site-is-built` post, which now redirects to `/blog/series/building-this-site`. Its diagrams are drawn by `node scripts/build-log/draw.mjs` (specs in `scripts/build-log/diagrams/`, same canvas and palette as the database diagrams), and `node scripts/build-log/series-callouts.mjs` rewrites the series list in every part. The site's dated update log now lives at the end of part 1, `content/blog/site-architecture.mdx`.
 
+### App Development posts
+
+The *Android, one app at a time* series (`android-*`) turns the learning readmes in my Android app repos into posts, in learning order. Each app is built again and run on an emulator, and results are marked ✅ ran or 📘 from the code or docs. Diagrams come from `scripts/build-log/diagrams/android-apps/` through the same `draw.mjs`, and `node scripts/build-log/android-callouts.mjs` writes the series list into every part, listing parts not yet written without a link. Screenshots are WebP, in `public/images/app-development/android-apps/<post-slug>/`.
+
+Two more kinds of post share the section. *I Am Poor* (`ios-i-am-poor`) is a standalone iOS post, read from the Xcode project's files because Xcode doesn't run on Windows, with diagrams in `scripts/build-log/diagrams/app-development/`. *Building ultxt* (`ultxt-*`, three parts) is about my own messenger project rather than a course app: it builds what the project's readme gives, runs it, and fixes what breaks on local branches that are never pushed. Its diagrams are in `scripts/build-log/diagrams/building-ultxt/`, and its series list is written by hand in each part. ultxt is also the only app with a project card.
+
 ### Flash cards
 
 The home page decks are in `content/flashcards/`, 50 cards each, and `DECKS` in `src/lib/flashcards.ts` lists them. Decks that share a `group` fold into one entry on the chooser, which is how the four Database Engineering decks appear. The build fails on a malformed card.
@@ -137,6 +143,8 @@ Everything done so far, newest first. Dates are from the git history.
 
 | Date | What changed |
 | --- | --- |
+| 2026-12-07 | **Building ultxt.** A three-part series on ultxt, my private messenger project, whose repo is a 2,330-line build guide and 246 lines of Kotlin. Part 1 got it to build and launch (a library not on Maven Central, a missing Application class, four native libraries not 16 KB aligned); part 2 measured the PIN derivation (about half of all PINs started with 1) and tested the readme's relay on localhost (anyone could listen as any PIN); part 3 pasted in the seven screens and tapped every button. Each fix was tested on a local copy and the GitHub repo is unchanged. New project card: ultxt. |
+| 2026-12-06 | **App Development section.** A new section for mobile apps, which I started learning on Udemy. *Android, one app at a time* has eleven small Android apps from Abbass Masri's course (Master Coding) in learning order, each built again and run on an Android 17 emulator: the runs found what the readmes don't say, such as a decimal point the field drops, 0 in a lottery draw, every tap opening four screens, a missing INTERNET permission, five right answers scored 2/5, and Firebase projects that refuse every read, each fixed and re-tested on a local copy (the two Firebase apps against the Firebase emulators). *I Am Poor*, a first iOS screen from Dr Angela Yu's course (London App Brewery), is read from its project files. Palette diagrams replace the readmes' Mermaid charts. |
 | 2026-11-18 | **Memex and a Nuggets card.** Second brain is now Memex at `/memex`, with a line on Vannevar Bush's 1945 memex at the top of the page; `/second-brain` and its feed redirect permanently, and the pipeline's links point at the new address. Nuggets left the header and became a scrollable card under the home page intro. |
 | 2026-11-18 | **Agentic AI series replanned, podcasts removed.** The series grew from 9 to 14 posts in four groups, from Shivank Agarwal's (Future with Shivank) bootcamp modules and lecture explainers for Scaler Academy: new posts on retrieval (embeddings, reranking, chunking, HyDE), long-term memory, observability, guardrails and an inventory agent; the memory, MCP, tools and evaluation posts rewritten or extended. Every lab was re-run on Groq and on Claude (through Claude Code on a subscription, `llm.py` in the lab repos), with the differences measured. New `updated` callout for things that changed after a course; `scripts/build-log/agentic-callouts.mjs` writes the series list. The AI podcast pages, player, lists, upload scripts and the 14 recordings in Vercel Blob were removed; every post keeps the browser voice. New project card: Inventory Agent. |
 | 2026-11-17 | **Agentic AI part 9 and titled code blocks.** *A bug-fixing agent*: a LangGraph loop that repairs crashing Python, from Shivank Agarwal's (Future with Shivank) explainer for Scaler Academy, ported to Groq. Its failures were re-run and measured (a stray bracket in about 3 of 10 replies, a retry that resends the same prompt, 5,003 calls without the brake), with nine diagrams and a new project card linking the GitHub repo. Code fences now take `title="…"` and `output` (`src/lib/rehypeCodeMeta.ts`): a file-and-lines title in the bar, and an output panel joined to its command. `scripts/build-log/draw.mjs` also draws diagrams for `scripts/build-log/diagrams/agentic-ai/`. The first post of the series now credits Shivank's AI Bootcamp for the whole series. |
@@ -160,7 +168,7 @@ Everything done so far, newest first. Dates are from the git history.
 
 ### Content today
 
-54 posts: 20 in AI & LLMs (two series), 20 in Data Engineering (two series), 10 in Build Logs (one series), 2 in Systems & Engineering and 2 in Essays & Ideas. 8 project cards.
+69 posts: 20 in AI & LLMs (two series), 20 in Data Engineering (two series), 15 in App Development (two series and one post), 10 in Build Logs (one series), 2 in Systems & Engineering and 2 in Essays & Ideas. 9 project cards.
 
 ## Open items
 

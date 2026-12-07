@@ -15,6 +15,10 @@ import { Canvas } from "../db-lab/canvas.mjs";
 const SERIES = [
   { specs: "scripts/build-log/diagrams", images: "public/images/build-logs/building-this-site" },
   { specs: "scripts/build-log/diagrams/agentic-ai", images: "public/images/ai-llms/agentic-ai" },
+  { specs: "scripts/build-log/diagrams/android-apps", images: "public/images/app-development/android-apps" },
+  // App Development posts outside a series: images go straight under the section.
+  { specs: "scripts/build-log/diagrams/app-development", images: "public/images/app-development" },
+  { specs: "scripts/build-log/diagrams/building-ultxt", images: "public/images/app-development/building-ultxt" },
 ];
 const wanted = process.argv.slice(2);
 // Files starting with "_" are shared helpers, not posts.

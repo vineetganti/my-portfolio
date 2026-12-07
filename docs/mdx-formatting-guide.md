@@ -38,7 +38,7 @@ toc: false        # optional. Leave it out to show the table of contents
 | `date`        | yes      | `YYYY-MM-DD`, quoted. Displayed as "October 25, 2026".                |
 | `section`     | yes      | Which shelf the post lives on. A slug from `src/lib/sections.ts`; a missing or unknown value falls back to `essays`. |
 | `series`      | no       | A series slug (see the sections file). Adds "Part N of M" and previous/next links. |
-| `seriesOrder` | with `series` | Position in the series, starting at 1. Posts are ordered by it, not by date. |
+| `seriesOrder` | with `series` | Position in the series, starting at 1. Posts are ordered by it, not by date. If the series sets `parts` in the sections file (a series still being written), this is also the part number shown, as in "Part 6 of 11". |
 | `tags`        | no       | A YAML array of strings, rendered as pills under the description.     |
 | `toc`         | no       | `false` hides the table of contents. Defaults to on.                  |
 

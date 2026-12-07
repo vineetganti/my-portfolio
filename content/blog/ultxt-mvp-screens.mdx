@@ -1,0 +1,481 @@
+---
+title: "ultxt, part 3: seven screens pasted in, a black screenshot, and buttons that did nothing"
+description: "Part 3 of Building ultxt. The readme's Phase 3 gives seven Compose screens and the navigation that wires them, 1,156 lines to paste. They compiled the first time and onboarding ran. Then the Copy and Share buttons did nothing, the top bars sat under the clock, Back walked back through onboarding, and three routes showed an empty page. About 60 changed lines fixed all of that, tested on a local copy."
+date: "2026-12-07"
+section: "app-development"
+series: "building-ultxt"
+seriesOrder: 3
+tags: ["Android", "Kotlin", "Jetpack Compose", "Navigation", "ultxt"]
+---
+
+[Part 1](/blog/ultxt-plan-and-skeleton) got the repo running, and [part 2](/blog/ultxt-identity-and-relay) tested the identity code and the relay server. This post is the readme's Phase 3, the part where the app starts to look like a messenger. The readme introduces it like this:
+
+> Now we wire your mockups to the working backend. Each screen below is a complete Compose function you can paste into your project.
+
+So I pasted them, all seven and the `MainActivity` that connects them, exactly as written, and tapped through every screen on the emulator.
+
+<Callout type="note" title="TL;DR">
+
+- **What the readme gives:** seven screens (Welcome, Key Generation, PIN Reveal, Guardian Setup, Inbox, Chat, Add Contact) and a navigation graph in `MainActivity`: 1,156 lines. ✅ They compiled the first time, with no errors and no warnings.
+- **What worked:** ✅ onboarding. Get my PIN, a spinner, then a real PIN from part 2's key code. Closing and reopening the app went straight to the inbox with the same PIN.
+- **What didn't:** ✅ every screenshot was black (on purpose: `FLAG_SECURE`). ✅ Copy and Share did nothing. ✅ The inbox, chat and Add Contact titles sat under the clock, and the top half of the ⚙ button couldn't be tapped. ✅ Back from the inbox went to the guardian screen, then the PIN screen. ✅ Three routes showed an empty page. ✅ Pasting "My ultxt PIN is …" left "My ultxt". ✅ The keyboard pushed the chat off the screen.
+- **What the code doesn't do yet:** 📘 the display name isn't saved, the inbox is always empty, and Send does nothing. Of the readme's 11 MVP items, 2 work and a third partly.
+- **The fix, tested on a local copy:** 49 added and 11 removed lines in six files. ✅ Every problem above is gone except the black screenshots, which are the point. The repo on GitHub is unchanged.
+
+</Callout>
+
+<Callout type="info" title="Building ultxt">
+
+1. [The plan and the skeleton](/blog/ultxt-plan-and-skeleton): a 2,330-line build guide, a 246-line repo, and three stops before the app ran.
+2. [Identity and relay](/blog/ultxt-identity-and-relay): a PIN made from a public key, a relay server anyone could listen to, and fixing both.
+3. **The MVP screens** (this post): the guide's seven screens pasted in and run, a black screenshot, and buttons that did nothing.
+
+Each post builds what the readme gives, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only.
+
+</Callout>
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/ultxt-plan-and-skeleton): Gradle 9.3.1, Android Gradle Plugin 9.1.1, Android Studio's JDK on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px, whose status bar is 136 px tall. Claude Code drove it with `adb`, read the screen with `uiautomator dump` and took screenshots with `adb exec-out screencap`.
+
+- **✅ ran:** built and run on that emulator on 7 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+Four builds, each on a local branch:
+
+1. **As written:** the readme's Phase 3 code on top of part 1's first two fixes (BIP39 commented out, `UltxtApplication` added). It didn't have part 1's library update, so the 16 KB dialog opened at each launch, and I pressed OK.
+2. **The screenshot build:** the same, with only the `FLAG_SECURE` line commented out, plus a `demo` launch option that fills the inbox and chat with made-up rows. The readme's own build order suggests "ChatScreen with fake messages" before real data.
+3. **The fix:** build 1 plus part 1's library update and the changes below.
+4. **The fixed screenshot build:** build 3 with the same two changes as build 2.
+
+Every screenshot in this post comes from build 2 or 4, except the black one, which is build 1. Everything else was checked on builds 1 and 3, by reading the screen with `uiautomator`. They were tested on a local copy, not pushed. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: an app you can tap through
+
+Phases 1 and 2 have no screens. Phase 3 is where you can hand someone the phone. The readme's plan for it is a full onboarding (get a PIN, pick a name, choose guardians), an inbox, a chat and a way to add a contact by PIN, all in the teal design from part 1. This post checks two things: does every screen look right, and does every button do something?
+
+<Callout type="analogy" title="A show home">
+
+A show home has every room furnished and lit, and it photographs beautifully. Try the taps and some aren't plumbed in. Open a door and it may lead to a bare wall. Nothing is wrong with the furniture. The job now is to go round the house trying every handle, and write down which ones are painted on.
+
+</Callout>
+
+## Setup
+
+### What the readme gives
+
+| Screen | File | Lines | What it does |
+|---|---|---|---|
+| Welcome | `ui/onboarding/WelcomeScreen.kt` | 96 | tagline, Get my PIN, I have a PIN already |
+| Key Generation | `ui/onboarding/KeyGenScreen.kt` | 59 | a spinner, shown for at least 1.5 seconds |
+| PIN Reveal | `ui/onboarding/PinRevealScreen.kt` | 152 | the PIN, Copy, Share and a display name |
+| Guardian Setup | `ui/onboarding/GuardianSetupScreen.kt` | 153 | three guardian PINs, or skip |
+| Inbox | `ui/inbox/InboxScreen.kt` | 206 | your PIN at the top, conversations, a + button |
+| Chat | `ui/chat/ChatScreen.kt` | 227 | bubbles, ticks, a message field |
+| Add Contact | `ui/contacts/AddContactScreen.kt` | 128 | type or paste a PIN, send a handshake |
+| Navigation | `MainActivity.kt` | 135 | ten routes and the moves between them |
+
+A short script copied each Kotlin block from the readme's Phase 3 into a file named after its package and function, unchanged. ✅ `./gradlew assembleDebug` then printed `BUILD SUCCESSFUL` with no errors and no warnings. A rebuild with `--rerun-tasks` gave the same.
+
+## The ideas, shown on this app
+
+### A navigation graph of string routes
+
+`MainActivity` holds a `NavHost` with ten routes, each a string with a composable behind it. Two take an argument in the route itself, `pin_reveal/{pin}` and `chat/{pin}`. The screens never navigate on their own. They take callbacks like `onContinue` and `onSend`, and `MainActivity` decides what each one does.
+
+![The readme's navigation graph and what Back did. Onboarding runs welcome, keygen, the PIN reveal, guardian setup, then the inbox. From the welcome screen, I have a PIN already opens restore; from the inbox, the plus button opens Add Contact, a conversation opens chat, and the gear opens profile; Add Contact opens the QR scanner. Restore, profile and the QR scanner are empty routes, and on screen they showed the teal splash circle. Chat is reachable only from a conversation, and the inbox is always given an empty list. Add Contact's Send button only goes back. After onboarding, the back stack as written held the PIN reveal, guardian setup and the inbox, because the navigation to the inbox popped up to welcome, which was already gone: Back from the inbox went to the guardian screen, then the PIN screen, then out of the app. After the fix, the navigation pops the whole graph, so the inbox is alone on the stack and Back leaves the app.](/images/app-development/building-ultxt/ultxt-mvp-screens/navigation.svg)
+
+That split is a good one: the screens are easy to preview and reuse, and the wiring is in one place. It also means a callback can be wired to a comment. Several are:
+
+```kotlin title="MainActivity.kt, from the readme (excerpts)"
+onContinue = { displayName ->
+    // Save display name to prefs here
+    navController.navigate("guardian_setup")
+}
+…
+conversations = emptyList(),  // Wire up from DB
+…
+onSubmit = { pin ->
+    // Send handshake request
+    navController.popBackStack()
+},
+…
+onSend = { text ->
+    // Send via MessageEncryptor
+}
+…
+// Stub placeholders for screens not yet built
+composable("restore") { /* TODO: seed phrase entry */ }
+composable("profile") { /* TODO: profile screen */ }
+composable("qr_scanner") { /* TODO: QR scanner */ }
+```
+
+### The back stack, and `popUpTo`
+
+Each `navigate()` pushes a destination onto the back stack, and Back pops one. The [back stack guide](https://developer.android.com/guide/navigation/backstack) describes how to remove some on the way:
+
+> `popUpTo()` instructs the Navigation library to remove some destinations from the back stack as part of the call to `navigate()`.
+
+> You can include an argument for the `inclusive` parameter with a value of `true` to indicate that the destination you have specified in `popUpTo()` should also pop off back stack.
+
+The readme uses `popUpTo("welcome") { inclusive = true }` twice: going from keygen to the PIN screen, and going from guardian setup to the inbox. The first one removes welcome and keygen, which is right. That's also why the second one has nothing to remove.
+
+### Edge-to-edge, and who pads for the bars
+
+Part 1 found that the status bar ignores the teal colour in `themes.xml`. The [edge-to-edge guide](https://developer.android.com/develop/ui/views/layout/edge-to-edge) explains:
+
+> Edge-to-edge is enforced on Android 15 (API level 35) and higher once your app targets SDK 35.
+
+The app targets SDK 36, so it draws under the status bar at the top and the gesture bar at the bottom, and each screen has to leave room for them. Compose has modifiers for this in its [layout package](https://developer.android.com/reference/kotlin/androidx/compose/foundation/layout/package-summary). `statusBarsPadding` "Adds padding to accommodate the `status bars` insets.", `navigationBarsPadding` does the same for the navigation bars, and `imePadding` "Adds padding to accommodate the `ime` insets.", the on-screen keyboard. The readme's screens use none of them.
+
+### `FLAG_SECURE`
+
+The readme's `MainActivity` sets one window flag before anything else, with the comment "Screenshot protection — covers every screen". Android's `WindowManager.LayoutParams` describes it:
+
+> Window flag: treat the content of the window as secure, preventing it from appearing in screenshots or from being viewed on non-secure displays.
+
+For a private messenger that's a sensible default. It also applies to `adb screencap`, which is how this post got its screenshots.
+
+## What the emulator showed
+
+### Onboarding works
+
+![Three screenshots of onboarding. Left: the welcome screen, a teal circle with a white u, the tagline Private messaging. No phone number. No email. Just your PIN., a teal Get my PIN button and an outlined I have a PIN already button. Middle: a teal spinner over Generating your identity… and Keypair created on your device. We never see your private key. Right: Your PIN is GY·NQ·VC in large teal monospace letters, Copy and Share buttons, a Pick a display name field, and a pale, disabled Continue button at the bottom.](/images/app-development/building-ultxt/ultxt-mvp-screens/onboarding.webp)
+
+✅ Get my PIN showed the spinner, then a real PIN from part 2's `KeyManager`. Continue stayed disabled until I typed a name. Guardian setup's Skip went to the inbox. ✅ Closing the app and opening it again went straight to the inbox with the same PIN, because the start destination is `"inbox"` whenever an identity is stored.
+
+📘 Key generation itself runs before the spinner's timer starts. The keygen route calls `keyManager.generateIdentity()`, an ordinary function, in a `LaunchedEffect` that's launched before the screen's own `delay(1500)`, and both run on the main thread, so the PIN is always ready when the timer ends. If generation ever moves to a background thread, the screen's `generatedPin?.let { … }` would find `null` at 1.5 seconds and never move on.
+
+### Every screenshot was black
+
+![Two screenshots of the welcome screen. Left: from the build as written, taken with adb screencap; it's black apart from the battery icon. Right: the same screen from the screenshot build, where only the FLAG_SECURE line is commented out: the teal u circle, the tagline and both buttons.](/images/app-development/building-ultxt/ultxt-mvp-screens/flag-secure.webp)
+
+✅ On the build as written, every `screencap` came back black, on every screen. `uiautomator dump` still read the text, which is how builds 1 and 3 were checked. That is `FLAG_SECURE` doing its job, so the fix keeps it, and the screenshot builds comment out only that one line.
+
+### Copy and Share did nothing
+
+✅ Tapping Copy put nothing on the clipboard, and tapping Share opened nothing. Both are wired to working functions, `copyPin` and `sharePin`. The button just never uses the `onClick` it's given:
+
+```kotlin title="PinRevealScreen.kt, from the readme"
+@Composable
+private fun PinActionButton(
+    label: String,
+    onClick: () -> Unit,   // passed in…
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(UltxtColors.SurfaceSecondary)
+            .border(0.5.dp, UltxtColors.BorderPrimary, RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, …)   // …and never used
+    }
+}
+```
+
+A `Box` doesn't respond to taps unless something makes it. The Compose [foundation reference](https://developer.android.com/reference/kotlin/androidx/compose/foundation/package-summary) describes `clickable` as: "Configure component to receive clicks via input or accessibility "click" event." Without it, the tap goes nowhere, and screen readers don't see a button either.
+
+### Titles under the clock, and half a gear
+
+![Three screenshots from the build as written. Left: Set up your safety net, three Guardian fields on a pale teal card, a pale Send shards button and a Skip link. Middle: the inbox with No conversations yet; the title ultxt and the PIN GY·NQ·VC sit on top of the clock, and the gear button sits under the battery icon. Right: the profile route, a white page with only a teal circle in the middle.](/images/app-development/building-ultxt/ultxt-mvp-screens/before-inbox.webp)
+
+✅ The inbox, chat and Add Contact screens each draw their own top bar, and none of them pads for the status bar, so the title sits on the clock. The welcome, PIN and guardian screens start lower, with spacing, and look fine.
+
+✅ The ⚙ button that opens the profile is half under the status bar too. Its icon was read at y = 66 to 132 px, inside the 136 px bar. A tap at y = 99 px did nothing; a tap at y = 150 px, on the same button just below the bar, opened the profile route. Touches on the status bar go to the status bar.
+
+### Three routes with nothing in them
+
+✅ The profile route, reached from ⚙, showed a white page with a teal circle (right, above). So did "I have a PIN already" and Add Contact's Scan QR: `uiautomator` found no text at all on any of the three. Each is `composable("…") { /* TODO */ }`, which draws nothing, so what shows is the window's background. The activity keeps the theme it launched with, `Theme.Ultxt.Splash`, and that theme's background is the splash: a teal circle on white. 📘 To a user it looks like the app is still loading.
+
+### Back walked through onboarding
+
+✅ After onboarding, Back from the inbox went to the guardian screen. Back again went to the PIN screen, and a third Back left the app. The inbox should be the bottom of the stack by then.
+
+The cause is the two `popUpTo("welcome")` calls. Going from keygen to the PIN screen removes welcome and keygen. When guardian setup later navigates to the inbox, it asks to pop up to welcome, which is no longer on the stack, so nothing is removed and the stack is PIN screen, guardian setup, inbox.
+
+### Add Contact
+
+![Add by PIN, before and after. Left, as written: the title overlaps the clock, the field shows My ultxt after the share text was pasted in, and Send handshake request is pale and disabled. Right, after the fix: the title is below the status bar, the field shows the end of the pasted text, ltxt PIN is BZ·O0·XF, and Send handshake request is teal and enabled.](/images/app-development/building-ultxt/ultxt-mvp-screens/add-contact.webp)
+
+✅ Typing a PIN works. Pasting what Share sends doesn't. Share's text is "My ultxt PIN is K7·W2·9Q", and the field keeps only the first 8 characters, `onValueChange = { pinInput = it.take(8) }`, which leaves "My ultxt". Send stays disabled, because that isn't six letters and digits.
+
+✅ With a valid PIN, Send handshake request went back to the inbox, which still said "No conversations yet". That's all `onSubmit` does so far.
+
+### The chat
+
+The chat is only reachable from a conversation in the inbox, and the inbox is always given `emptyList()`. So the chat screenshots use the screenshot build's made-up rows.
+
+![Three screenshots from the screenshot build with made-up data. Left: the inbox with two rows, Asha (See you at six, 18:42, 2 unread) and Ben (pending, Handshake sent); the title sits on the clock. Middle: the chat with 4N·VF·Q4; the header, a back arrow and Contact, overlaps the clock; three bubbles, with ticks under the two sent ones, teal under 18:40 and grey under 18:42; and the Message field at the bottom with the gesture handle across it. Right: after typing Running late, the keyboard is up and the screen above the field is blank: the header and the messages have gone.](/images/app-development/building-ultxt/ultxt-mvp-screens/before-chat.webp)
+
+- ✅ The header sits under the clock, like the inbox's.
+- ✅ The message field sits under the gesture handle at the bottom.
+- ✅ When the keyboard opened, the header and the messages slid off the top, leaving a blank page above the field. The manifest doesn't set `android:windowSoftInputMode`, and the input bar has no `imePadding`.
+- ✅ Delivered and read look the same apart from colour: both are ✓✓, grey (`#5F6469`) for delivered and teal for read. 📘 Someone who can't tell those two colours apart can't tell the states apart.
+- 📘 The header always says "Contact": `MainActivity` passes `contactName = "Contact",  // Look up from DB`.
+
+### Against the readme's own MVP list
+
+The readme ends with "What Counts As MVP", 11 items. Here is where the pasted code stands:
+
+| The readme's MVP item | In the pasted code |
+|---|---|
+| User installs app, gets a PIN like `K7·W2·9Q` | ✅ yes; part 2 covers how evenly the PINs spread |
+| Saves a display name | 📘 no: the field is there; the save is a comment |
+| Sees teal home screen with their PIN at top | ✅ partly: the PIN is at the top, under the clock |
+| Adds a contact by entering their PIN | ✅ no: Send handshake request only goes back |
+| Sees the contact in inbox as "pending" | ✅ no: the inbox is always given an empty list |
+| Other side accepts the handshake | 📘 no: nothing in the app talks to the relay yet |
+| Sends an encrypted message | 📘 no: `onSend` holds only a comment |
+| Receives a message | 📘 no |
+| Sees D and R receipts working | ✅ drawn, with made-up data only |
+| Messages persist across app restart (Room) | 📘 no: there's no Room code yet |
+| Closing and reopening shows the same PIN | ✅ yes |
+
+That's expected. Phase 3 is the UI, and the readme's build order puts "Relay server + first encrypted message in Logcat" and "Wire ChatScreen to MessageEncryptor + Room" after the screens. The screens are ready for that wiring. The fixes below are about what's wrong in the screens themselves.
+
+## The fix, tested on a local copy
+
+Six files, 49 lines added and 11 removed, on top of part 1's library update.
+
+**Copy and Share:** use the `onClick` the button is given.
+
+```diff title="ui/onboarding/PinRevealScreen.kt"
+             .background(UltxtColors.SurfaceSecondary)
+-            .border(0.5.dp, UltxtColors.BorderPrimary, RoundedCornerShape(10.dp)),
++            .border(0.5.dp, UltxtColors.BorderPrimary, RoundedCornerShape(10.dp))
++            .clickable(role = Role.Button, onClick = onClick),
+         contentAlignment = Alignment.Center
+```
+
+`Role.Button` tells screen readers what it is. Two imports come with it.
+
+**Top bars:** pad for the status bar, in the inbox, chat and Add Contact.
+
+```diff title="ui/inbox/InboxScreen.kt (the chat and Add Contact get the same line)"
+                     modifier = Modifier
+                         .fillMaxWidth()
++                        .statusBarsPadding()
+                         .padding(horizontal = 16.dp, vertical = 12.dp),
+```
+
+**The chat's input bar:** stay above the gesture bar, and above the keyboard when it opens.
+
+```diff title="ui/chat/ChatScreen.kt"
+-    Surface(color = UltxtColors.SurfacePrimary, shadowElevation = 0.dp) {
++    Surface(
++        color = UltxtColors.SurfacePrimary,
++        shadowElevation = 0.dp,
++        // Stay above the gesture bar, and above the keyboard when it opens
++        modifier = Modifier.navigationBarsPadding().imePadding()
++    ) {
+```
+
+`imePadding` only has something to work with if the activity receives the keyboard's insets. The [Compose edge-to-edge setup guide](https://developer.android.com/develop/ui/compose/system/setup-e2e) says:
+
+> Set `android:windowSoftInputMode="adjustResize"` in your Activity's `AndroidManifest.xml` entry. This setting allows your app to receive IME insets, enabling you to adjust your layout with padding when the on-screen keyboard appears or disappears.
+
+```diff title="AndroidManifest.xml"
+             android:exported="true"
+-            android:theme="@style/Theme.Ultxt.Splash">
++            android:theme="@style/Theme.Ultxt.Splash"
++            android:windowSoftInputMode="adjustResize">
+```
+
+**Back after onboarding:** pop the whole graph, not a destination that's already gone. The same change goes in both `onComplete` and `onSkip`.
+
+```diff title="MainActivity.kt"
+                     navController.navigate("inbox") {
+-                        popUpTo("welcome") { inclusive = true }
++                        // Clear the whole onboarding back stack ("welcome" is already gone)
++                        popUpTo(navController.graph.id) { inclusive = true }
+                     }
+```
+
+**Empty routes:** say so, and offer a way back.
+
+```diff title="MainActivity.kt"
+-        composable("restore") { /* TODO: seed phrase entry */ }
+-        composable("profile") { /* TODO: profile screen */ }
+-        composable("qr_scanner") { /* TODO: QR scanner */ }
++        composable("restore") { NotBuiltYet("Restoring from a seed phrase") { navController.popBackStack() } }
++        composable("profile") { NotBuiltYet("The profile screen") { navController.popBackStack() } }
++        composable("qr_scanner") { NotBuiltYet("The QR scanner") { navController.popBackStack() } }
+```
+
+```kotlin title="MainActivity.kt (new)"
+/** Says plainly that a screen isn't built yet, instead of showing an empty page. */
+@Composable
+private fun NotBuiltYet(what: String, onBack: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().background(UltxtColors.SurfacePrimary).padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("$what isn't built yet.", color = UltxtColors.TextSecondary, fontSize = 14.sp)
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(onClick = onBack) { Text("Back", color = UltxtColors.TealPrimary) }
+    }
+}
+```
+
+**Pasting a PIN:** accept longer text, and pick the PIN out of it.
+
+```diff title="ui/contacts/AddContactScreen.kt"
+-    val cleanPin = pinInput.uppercase().replace(Regex("[^A-Z0-9]"), "")
++    // A pasted "My ultxt PIN is K7·W2·9Q" works too: find the PIN written in its own format
++    val pasted = Regex("[A-Z0-9]{2}·[A-Z0-9]{2}·[A-Z0-9]{2}").find(pinInput.uppercase())?.value
++    val cleanPin = (pasted ?: pinInput.uppercase()).replace(Regex("[^A-Z0-9]"), "")
+ …
+-                onValueChange = { pinInput = it.take(8) },
++                onValueChange = { pinInput = it.take(40) },
+```
+
+The readme defines the format as "three pairs of alphanumerics joined by middle dots", so that's what the match looks for. A PIN typed without dots, like `k7w29q`, finds no match and falls back to the old rule: keep every letter and digit.
+
+My first version of this line was looser: any three pairs, each optionally followed by any one separator. ✅ On the emulator, pasting the share text enabled Send, so it looked fixed. Running the same match on its own showed what it had found: "IS PI·A7", the end of "is" plus the first two pairs, which also cleans to six characters. The handshake would have gone to the wrong PIN. ✅ With the middle-dot version, the same steps in Java's regex, which Kotlin's `Regex` uses, give:
+
+```text title="the Add Contact steps run on their own (✅)" output
+My ultxt PIN is PI·A7·G5  ->  PIA7G5
+K7·W2·9Q  ->  K7W29Q
+k7w29q  ->  K7W29Q
+K7 W2 9Q  ->  K7W29Q
+My ultxt  ->  MYULTXT
+```
+
+✅ And on the emulator, pasting the share text "My ultxt PIN is BZ·O0·XF" enabled Send.
+
+### After the fix
+
+![The same three screens after the fix. Left: the inbox title ultxt and the PIN 7K·ZX·0C below the status bar, with the gear in a grey circle at the right. Middle: the chat header, back arrow, Contact and 4N·VF·Q4, below the status bar, and the Message field above the gesture handle. Right: with the keyboard up and Running late typed, the header, the banner and all three messages stay on screen, and the field sits just above the keyboard.](/images/app-development/building-ultxt/ultxt-mvp-screens/after-chat.webp)
+
+![Two screenshots after the fix. Left: tapping Share on the PIN screen opens Android's share sheet, Sharing text, My ultxt PIN is PI·A7·G5, with Quick Share, Gmail, Messages, Chrome and Drive. Right: the profile route shows The profile screen isn't built yet. and a Back button.](/images/app-development/building-ultxt/ultxt-mvp-screens/after-actions.webp)
+
+| | As written | After the fix |
+|---|---|---|
+| Screenshots | ✅ black | ✅ still black: `FLAG_SECURE` is kept |
+| Copy | ✅ nothing | ✅ the PIN on the clipboard; pasted into Add Contact, it read `EF·OV·SO` |
+| Share | ✅ nothing | ✅ the share sheet, "My ultxt PIN is PI·A7·G5" |
+| Inbox, chat and Add Contact titles | ✅ under the clock | ✅ below the status bar |
+| ⚙ | ✅ a tap at y = 99 px did nothing | ✅ the whole button is below the bar; it opens the profile route |
+| Restore, profile, QR scanner | ✅ an empty page with the splash circle | ✅ "… isn't built yet." and Back |
+| Back from the inbox after onboarding | ✅ guardian screen, PIN screen, then out | ✅ out of the app |
+| Pasting the share text | ✅ "My ultxt", Send disabled | ✅ Send enabled; the match gives the PIN itself |
+| Chat field | ✅ under the gesture handle | ✅ above it |
+| Keyboard in the chat | ✅ the header and messages slid away | ✅ they stay; the field sits above the keyboard |
+| Send handshake request | ✅ goes back, inbox still empty | unchanged: it needs the relay |
+
+### What the fix doesn't do
+
+- It doesn't save the display name, fill the inbox, or send anything. Those need the relay client, Room and the message code, which are the readme's next steps.
+- It doesn't build restore, profile or the QR scanner. It only stops them looking like a stuck splash screen.
+- 📘 It doesn't give the delivered and read ticks a second difference beyond colour, such as a different symbol. That's a design choice for later.
+- It doesn't add a dark theme. The screens use `UltxtColors` directly, as part 1 noted.
+
+## Reproduce this yourself
+
+1. Start from part 1's fixed build: BIP39 commented out, the readme's `UltxtApplication`, and JNA 5.19.1 with lazysodium 5.2.0.
+2. Copy each Kotlin block from the readme's "Phase 3" section into a file named after its package and function, for example `com/ultxt/app/ui/onboarding/WelcomeScreen.kt`. Replace `MainActivity.kt` with the readme's.
+3. Build and install: `./gradlew assembleDebug`, then `adb install -r app/build/outputs/apk/debug/app-debug.apk`. Run `adb shell pm clear com.ultxt.app` to start again from the welcome screen at any point.
+4. Try the things above: `adb exec-out screencap -p > shot.png` (expect black), Copy and Share, ⚙, Back from the inbox, pasting the share text into Add Contact. For the chat, give the inbox a list of made-up conversations.
+5. Make the changes in the diffs above and repeat. For screenshots, comment out the `FLAG_SECURE` lines in a separate debug build.
+
+## Things that can trip you up
+
+| What you see | Why | What to do |
+|---|---|---|
+| every screenshot is black | `FLAG_SECURE` on the window | keep it in the app; turn it off only in a screenshot build |
+| Copy and Share do nothing | `PinActionButton` never uses its `onClick` | add `.clickable(role = Role.Button, onClick = onClick)` |
+| titles under the clock | edge-to-edge, and top bars with no status-bar padding | `Modifier.statusBarsPadding()` on each top bar |
+| ⚙ only works on its lower half | the top half is under the status bar, which takes the touches | the same padding |
+| a white page with a teal circle | an empty route shows the window's splash background | a placeholder screen with a Back button |
+| Back from the inbox goes to the guardian screen | `popUpTo("welcome")` names a destination that's already gone | `popUpTo(navController.graph.id) { inclusive = true }` |
+| pasted text turns into "My ultxt" | `take(8)` keeps the first 8 characters | allow more, and find the PIN in the text |
+| the keyboard pushes the chat away | no `adjustResize`, no `imePadding` | both |
+| `adb shell input text` gets changed as it's typed | Gboard's autocorrect applies to typed text, "ultxt" included | paste instead: copy the text, then `adb shell input keyevent 279` |
+| the 16 KB dialog on every launch | the build doesn't have part 1's library update | update JNA and lazysodium first |
+
+## What I learned
+
+- **A screen that compiles isn't a screen that works.** All 1,156 lines built without a warning, and an unused `onClick` parameter is perfectly legal Kotlin. Only tapping every button found it.
+- **An enabled button isn't proof the right value got through.** My first paste fix enabled Send with the wrong PIN behind it. Checking the value itself, not just the button, caught it.
+- **The back stack is invisible until you press Back.** Each `navigate` looked right on its own. The bug was in how the first one changed what the second could find.
+- **Edge-to-edge is every screen's job.** Since SDK 35, nothing pads for the bars for you. Each top bar, bottom bar and text field needs to say which insets it avoids.
+- **A placeholder should say it's a placeholder.** An empty route didn't crash. It looked like a hang, which is worse.
+- **Security settings change how you test.** `FLAG_SECURE` is right for the app and blocks the easiest way to check it. A separate screenshot build kept both.
+
+## What I'd do differently
+
+- Build the screens in the readme's own order, and wire each one before the next: save the display name before building guardians, and fill the inbox before building the chat.
+- Use Compose previews with made-up data for layout, instead of a launch option.
+- Write one top-bar composable that handles the status bar once, instead of three that each forget it.
+- Give placeholder routes a "not built yet" screen from day one.
+- Make the delivered and read ticks differ in shape as well as colour.
+
+## Summary
+
+Phase 3's 1,156 lines pasted in and compiled the first time, and onboarding worked: a real PIN, a name field, guardians, an inbox with the PIN at the top. Tapping every button found the rest: a black screenshot (intended), Copy and Share that weren't connected, top bars under the clock, half a gear, three empty routes, Back that walked back through onboarding, a paste cut to "My ultxt" and a keyboard that pushed the chat away. About 60 changed lines fixed all of those, on a local copy.
+
+That ends this series' pass over the readme. [Part 1](/blog/ultxt-plan-and-skeleton) got the repo to build and launch, [part 2](/blog/ultxt-identity-and-relay) fixed the PIN's uneven spread and a relay anyone could listen to, and this post made the screens behave. What's left is the readme's own next step: the relay client, Room and the message code that turn these screens into a messenger. The repo on GitHub is unchanged; every fix in the series is on local branches.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+|---|---|---|
+| Navigation graph | routes as strings, each with a composable | `MainActivity`'s ten routes |
+| Callbacks from screens | screens report events, `MainActivity` decides | `onContinue`, `onSubmit` and `onSend` wired to comments |
+| Back stack and `popUpTo` | `navigate()` can remove destinations as it goes | Back walking through onboarding |
+| Edge-to-edge and insets | the app draws under the bars and pads itself | titles under the clock, half a gear |
+| IME insets | the keyboard's height, sent to the app with `adjustResize` | the chat field and the keyboard |
+| `FLAG_SECURE` | keeps a window out of screenshots | every `screencap` black |
+| `clickable` | what makes a plain `Box` respond to taps | Copy and Share |
+| Window background | what shows where nothing is drawn | the splash circle on empty routes |
+
+### Test yourself
+
+<details>
+<summary>`copyPin` and `sharePin` are correct, and the buttons call them through `onClick`. Why did tapping them do nothing?</summary>
+
+They don't call them. `PinActionButton` takes an `onClick` parameter and never uses it: its `Box` has a background and a border but no `clickable` modifier, so taps on it aren't handled at all. Adding `.clickable(role = Role.Button, onClick = onClick)` connected them.
+
+</details>
+
+<details>
+<summary>Guardian setup navigates to the inbox with `popUpTo("welcome") { inclusive = true }`. Why did that remove nothing?</summary>
+
+Welcome was already gone. The step from keygen to the PIN screen used the same `popUpTo("welcome") { inclusive = true }`, which removed welcome and keygen. By the time guardian setup ran, the stack was the PIN screen and guardian setup, so there was no welcome to pop up to, and the inbox was pushed on top of both.
+
+</details>
+
+<details>
+<summary>A tap at y = 150 px opened the profile route, but a tap at y = 99 px on the same ⚙ button did nothing. Why?</summary>
+
+The app draws edge to edge, and the inbox's top bar has no status-bar padding, so the button's top half sits inside the 136 px status bar. Touches there go to the status bar, not the app. With `statusBarsPadding()` the whole button moved below the bar.
+
+</details>
+
+<details>
+<summary>Share sends "My ultxt PIN is PI·A7·G5". Pasted into Add Contact, the field showed "My ultxt". What happened?</summary>
+
+The field keeps `it.take(8)`, the first 8 characters of whatever goes in, and "My ultxt" is exactly 8. That's enough for a typed PIN with its dots, `PI·A7·G5`, but not for the app's own share text. The fix allows 40 characters and finds the PIN by its middle dots.
+
+</details>
+
+<details>
+<summary>The profile route showed a teal circle on white. Where did the circle come from?</summary>
+
+From the activity's theme. The manifest gives `MainActivity` the theme `Theme.Ultxt.Splash`, whose window background is the splash drawable, a teal circle on white, and nothing switches it after launch. The route's composable is empty, so nothing covered the window background.
+
+</details>
+
+## Sources
+
+- **The project:** [vineetganti/project_ultxt](https://github.com/vineetganti/project_ultxt), its `readme.md`: "Phase 3 — Build the MVP UI", "The Build Sequence" and "What Counts As MVP".
+- **Navigation:** [the back stack and `popUpTo`](https://developer.android.com/guide/navigation/backstack)
+- **Edge-to-edge and insets:** [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge), [set up edge-to-edge in Compose](https://developer.android.com/develop/ui/compose/system/setup-e2e), [Compose foundation layout reference](https://developer.android.com/reference/kotlin/androidx/compose/foundation/layout/package-summary) for `statusBarsPadding`, `navigationBarsPadding` and `imePadding`
+- **Clicks:** [Compose foundation reference](https://developer.android.com/reference/kotlin/androidx/compose/foundation/package-summary) for `clickable`
+- **Screenshots:** [`WindowManager.LayoutParams.FLAG_SECURE`](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE)

@@ -1,0 +1,402 @@
+---
+title: "Currency converter: one screen, one button, and a dot that disappears"
+description: "Part 1 of Android, one app at a time. A one-screen Kotlin app that turns dollars into euros, built again and run on an Android 17 emulator. What an Activity, ConstraintLayout, findViewById and lateinit do, and four things the emulator showed that reading the code didn't: 10.50 becomes 1050, an empty field closes the app, the title sits under the status bar, and rotating keeps the input but loses the answer."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 1
+tags: ["Android", "Kotlin", "ConstraintLayout", "Activity lifecycle", "Edge-to-edge"]
+---
+
+The first app in this series does one thing: you type an amount in US dollars, tap a button, and it shows the amount in euros at a fixed rate of 0.95. It is one screen, one Kotlin file of 46 lines and one layout. That's small enough to read in a minute, and still big enough to meet the ideas every later app uses: an Activity and its lifecycle, a layout made of constraints, and code that finds the views and reacts to a tap.
+
+I started learning Android on Udemy, and I built it while following **Abbass Masri's Android course (Master Coding)** there, which the whole series follows. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/CurrencyConverter](https://github.com/vineetganti/CurrencyConverter), and its readme is the learning guide I wrote for it. This post keeps that guide's order, but I built the app again and ran it on an emulator first. That run proved the readme right about one bug, half right about another, and wrong about what rotation does.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** `MainActivity` reads the text field, turns it into a `Double` with `toDouble()`, multiplies by 0.95 and shows `"$euros Euros"`. ✅ 10 dollars gives "9.5 Euros".
+- **Bug 1, the dot:** the field is `inputType="number"`. ✅ The keyboard *does* show a dot, but the field drops it, so typing 10.50 stores **1050** and shows **997.5 Euros**: a wrong answer, 100 times too big, with no error.
+- **Bug 2, an empty field:** ✅ tapping Convert with nothing typed throws `NumberFormatException: empty String` at `MainActivity.kt:35`, and the app closes.
+- **Bug 3, the status bar:** the app targets API 36, so Android 15 and later draw it edge to edge. ✅ On Android 17 the title starts 69 px from the top of the screen, under the status bar.
+- **Rotation:** ✅ the typed "10" survives, because an EditText saves its own text. The result goes back to "0 Euros", and in landscape the fixed margins put it on top of the input field.
+- **The fix,** tested on a local copy: `numberDecimal`, `toDoubleOrNull()` with an error message, and an insets listener. ✅ 10.50 now gives "9.98 Euros", an empty field shows "Enter an amount in dollars", and the title moved down 136 px.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. **Currency converter** (this post): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+I built the app from the command line with Gradle 9.3.1 (the project's wrapper), Android Gradle Plugin 9.1.1 and the JDK that ships with Android Studio (OpenJDK 21.0.10), on Windows 11. I ran it on a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb` (taps, typing, screenshots, and `uiautomator dump` to read the text on screen), so every number below was read from the screen, not from a guess about it.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The fixes were made and tested on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: dollars in, euros out
+
+The readme explains the app as a one-waiter diner, and the picture still works.
+
+<Callout type="analogy" title="The single-waiter diner">
+
+The `EditText` is the order slip and the button is the bell. `MainActivity` is the only waiter: it takes the order, cooks it and brings it back. `makeConversion()` is a kitchen with one recipe, multiply by 0.95, and the result `TextView` is the plate. The XML layout is the floor plan, drawn before any customer walks in. A bigger restaurant splits these jobs between people, and so do bigger apps. Later posts in the series do exactly that.
+
+</Callout>
+
+Here is the whole program:
+
+```kotlin title="app/src/main/java/com/vineetganti/currencyconverter/MainActivity.kt"
+class MainActivity : AppCompatActivity() {
+
+    // Declare the variables for the UI components
+    lateinit var titleTextView: TextView
+    lateinit var resultTextView: TextView
+    lateinit var editText: EditText
+    lateinit var convertButton: Button
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContentView(R.layout.activity_main)
+
+        // Initialize the UI components
+        titleTextView = findViewById(R.id.textView)
+        resultTextView = findViewById(R.id.resultText)
+        editText = findViewById(R.id.editText)
+        convertButton = findViewById(R.id.convertBTN)
+
+        // Set the click listener for the convert button
+        convertButton.setOnClickListener {
+            // Get the input value from the EditText
+            val enterUSD: String = editText.text.toString()
+            val enterUSDdouble: Double = enterUSD.toDouble()   // line 35
+
+            var euros = makeConversion(enterUSDdouble)
+            resultTextView.text = "$euros Euros"
+        }
+    }
+
+    fun makeConversion(usd:Double) :Double {
+        val euro:Double = usd * 0.95
+        return euro
+    }
+}
+```
+
+The imports are left out above. Two of them, `ViewCompat` and `WindowInsetsCompat`, are never used, and that matters in bug 3.
+
+![What happens between typing and the result. The keyboard offers digits plus a dot, a comma and a minus sign. The EditText's inputType number keeps digits only. Tapping Convert reads the text, toDouble turns the string 10 into the number 10.0, makeConversion multiplies by 0.95, and the result TextView shows 9.5 Euros. Two places break: the dot is silently dropped, so 10.50 becomes 1050 and the app shows 997.5 Euros; and an empty field makes toDouble throw NumberFormatException, which closes the app.](/images/app-development/android-apps/android-currency-converter/tap-to-result.svg)
+
+## Setup: building it from the command line
+
+I did the builds without opening Android Studio, but I used two parts of it: its JDK and the Android SDK it had installed. These are the commands, with my user folder replaced by `<you>`:
+
+```powershell title="PowerShell: build, install and start (✅)"
+git clone https://github.com/vineetganti/CurrencyConverter.git
+cd CurrencyConverter
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+
+# Gradle needs to know where the SDK is. Android Studio writes this file for you; on the command line you write it.
+Set-Content local.properties "sdk.dir=C\:/Users/<you>/AppData/Local/Android/Sdk"
+
+.\gradlew.bat assembleDebug
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb shell monkey -p com.vineetganti.currencyconverter -c android.intent.category.LAUNCHER 1
+```
+
+```text title="The end of the Gradle output, on a rebuild (✅)" output
+BUILD SUCCESSFUL in 11s
+```
+
+`assembleDebug` compiles the Kotlin code, packs the resources and signs the app with a debug key, which gives an `.apk` you can install on an emulator. `adb install -r` replaces any copy already installed. The `monkey` line is just a short way to start an app's launcher screen without knowing the activity's name.
+
+<Callout type="warn" title="An empty sdk.dir">
+
+My first build script wrote `sdk.dir=` with nothing after it. Gradle didn't stop: it fell back to the `ANDROID_HOME` environment variable, so the build worked by luck. Check the file when a build finds the SDK on one machine and not on another.
+
+</Callout>
+
+## The ideas, shown on this app
+
+### An Activity, and what `onCreate()` is for
+
+An Activity is one screen. Android, not your code, decides when it is created, shown, hidden and destroyed, and it calls a method on your Activity at each step. 📘 The lifecycle guide lists the six core callbacks, `onCreate`, `onStart`, `onResume`, `onPause`, `onStop` and `onDestroy`, and says of the first one: "You must implement this callback, which fires when the system first creates the activity."
+
+In this app, `onCreate()` does three things in order:
+
+1. `enableEdgeToEdge()` asks to draw behind the status bar and the navigation bar.
+2. `setContentView(R.layout.activity_main)` turns the XML layout into real view objects, which is called **inflating** it.
+3. The four `findViewById` calls and the click listener connect the code to those views.
+
+The order matters. Before `setContentView` there are no views to find.
+
+### ConstraintLayout: a chain of fixed distances
+
+The layout is one `ConstraintLayout` with four views. Each view is pinned to an edge of the screen or to another view, and centred left to right. 📘 The ConstraintLayout guide says that with a constraint on both sides, "the view becomes centered between the two constraints with a bias of 50% by default."
+
+```xml title="app/src/main/res/layout/activity_main.xml (the constraints and margins)"
+<TextView android:id="@+id/textView"
+    android:layout_marginTop="25dp"
+    app:layout_constraintTop_toTopOf="parent" ... />
+
+<EditText android:id="@+id/editText"
+    android:inputType="number"
+    android:layout_marginTop="136dp"
+    app:layout_constraintTop_toBottomOf="@+id/textView" ... />
+
+<Button android:id="@+id/convertBTN"
+    android:layout_marginTop="80dp"
+    app:layout_constraintTop_toBottomOf="@+id/editText" ... />
+
+<TextView android:id="@+id/resultText"
+    android:layout_marginBottom="124dp"
+    app:layout_constraintBottom_toBottomOf="parent" ... />
+```
+
+Three views hang from the top, one stands on the bottom, and all the gaps are fixed. A **dp** is a density-independent pixel. 📘 Android's density guide gives `px = dp * (dpi / 160)`, so on this 440 dpi screen 1 dp is 2.75 px. ✅ The title's top edge was at y = 69 px, which is the 25 dp margin: 25 × 2.75 = 68.75.
+
+![The layout's constraint chain and why landscape breaks it. From the top of the screen: 25 dp to the title, 136 dp to the input field, 80 dp to the button. From the bottom: 124 dp to the result. The margins alone add up to 365 dp. A Pixel 4a in portrait is about 851 dp tall, so there is room. In landscape it is about 393 dp tall, which leaves 28 dp for four views, so the result text lands on top of the input field.](/images/app-development/android-apps/android-currency-converter/fixed-margins.svg)
+
+The margins add up to 365 dp. That is fine on a phone held upright (2340 px is about 851 dp), but in landscape the screen is only about 393 dp tall. The rotation section below shows what happens then.
+
+### `findViewById` and `lateinit`
+
+The layout describes the views and `findViewById` returns a handle to one of them, matched by its `android:id`. The views don't exist until `setContentView` runs, but Kotlin wants every non-null property to have a value straight away. `lateinit var` is a promise to fill it in later. 📘 Break the promise by reading the property first, and Kotlin throws `UninitializedPropertyAccessException`, an exception that names the property. Here all four are assigned at the top of `onCreate()` and only read in the click listener, so the promise holds.
+
+### The click listener and `toDouble()`
+
+`setOnClickListener { ... }` hands the button a piece of code to run on each tap. The button only knows it was tapped, and the code decides what a tap means. Line 35 is where the text becomes a number. 📘 Kotlin's `String.toDouble()` "throws NumberFormatException if the string is not a valid representation of a number." That sentence is bug 2.
+
+`makeConversion()` is a pure function: same input, same output, and no views involved. You could test it without a phone.
+
+## What the emulator showed
+
+### Bug 1: 10.50 becomes 1050
+
+The readme predicted this one from the layout. With `inputType="number"`, it said, the keyboard shows whole digits only, so "a user physically cannot type 10.50". On the emulator the outcome was worse than that.
+
+![Three screenshots of the app. Left: 10 typed, the result reads 9.5 Euros. Middle: the on-screen number keyboard is open and has a dot key, but after typing 1, 0, dot, 5, 0 the field shows 1050. Right: after tapping Convert the result reads 997.5 Euros.](/images/app-development/android-apps/android-currency-converter/three-inputs.webp)
+
+✅ The emulator's number keyboard *has* a dot key, plus a comma and a minus. I typed `10.50` twice, once with `adb shell input text 10.50` and once by tapping the keys. Both times the field read **1050**, and Convert showed **997.5 Euros**.
+
+```text title="Read from the screen with uiautomator (✅)" output
+after tapping keys 1 0 . 5 0: text="1050"
+result: text="997.5 Euros"
+```
+
+**Why:** `inputType` does two jobs. It tells the keyboard what kind of input to offer, and it limits what the field accepts. `number` is a plain whole number. 📘 The decimal point needs `numberDecimal`, which is `TYPE_NUMBER_FLAG_DECIMAL`, documented as "allowing a decimal point". The keyboard showed the key anyway, and the field dropped the character. The result is a confident answer that is 100 times too big, with no error anywhere.
+
+**Lesson:** a field that silently changes what you typed is worse than a crash, because nobody notices it.
+
+### Bug 2: an empty field closes the app
+
+✅ With the field empty I tapped Convert, and the app disappeared. The crash log has the reason and the line:
+
+```text title="adb logcat -d -s AndroidRuntime:E (✅)" output
+E AndroidRuntime: FATAL EXCEPTION: main
+E AndroidRuntime: java.lang.NumberFormatException: empty String
+E AndroidRuntime: 	at com.vineetganti.currencyconverter.MainActivity.onCreate$lambda$0(MainActivity.kt:35)
+```
+
+Line 35 is `enterUSD.toDouble()`. The method is named `onCreate$lambda$0` because the click listener is a lambda written inside `onCreate`, and the Kotlin compiler turns it into a method with that generated name. The readme called this one exactly. The fix is to stop assuming the text is a number: 📘 `toDoubleOrNull()` "returns null if the string is not a valid representation of a number", and `null` can be checked.
+
+### Bug 3: the title under the status bar
+
+The readme found a clue in the imports: `ViewCompat` and `WindowInsetsCompat` are imported but never used. That usually means an insets listener was planned and never added. Without one, it guessed, the title "is a strong candidate for rendering partially underneath the status bar on some devices". ✅ On Android 17 it is.
+
+![The top of the screen: the title Currency Converter App, with the battery icon from the status bar drawn over its end.](/images/app-development/android-apps/android-currency-converter/title-under-status-bar.webp)
+
+**Why it happens on every new phone:** this isn't just `enableEdgeToEdge()`. 📘 The edge-to-edge guide says: "Once you target SDK 35 or higher on a device running Android 15 or higher, your app is displayed edge-to-edge." This app targets 36. 📘 Android 16's behaviour changes add that the opt-out is deprecated and disabled for apps that target API 36. So the app draws from the very top of the screen whatever it asks for, and handling the insets is the only fix.
+
+An **inset** is the part of the window the system bars cover. A listener receives the insets and can pad the layout by that much. ✅ With the listener added, the title's top moved from y = 69 px to y = 205 px. The 136 px difference is the top inset on this emulator.
+
+### Rotation: the input stays, the answer goes
+
+The readme says rotating "re-runs `onCreate` and loses any in-progress state". The first half is right. The second half is too broad. I typed 10, converted it, and turned the emulator to landscape with `adb shell settings put system user_rotation 1` (after turning `accelerometer_rotation` off).
+
+![The app in landscape. The input field still holds 10, but the result has gone back to 0 Euros, and the big result text sits on top of the input field.](/images/app-development/android-apps/android-currency-converter/landscape.webp)
+
+```text title="After the rotation (✅)" output
+after rotation: field=text="10" result=text="0 Euros"
+```
+
+![Rotating the phone destroys MainActivity and creates a new one: onPause, onStop and onDestroy run, then onCreate, onStart and onResume. On the emulator, the text typed into the EditText came back, because an EditText always saves its text. The result TextView came back as 0 Euros, because a TextView does not save its text unless freezesText is set. The lateinit view fields belong to the old object and are found again in the new onCreate.](/images/app-development/android-apps/android-currency-converter/rotation.svg)
+
+**Why:** 📘 a rotation is a configuration change, and by default Android destroys the activity and creates a new one. The new one inflates the layout again, so every view starts with its XML text, which for the result is "0 Euros". Only views that save their own text get it back, and the two kinds of view differ here: 📘 `freezesText` decides whether a TextView saves its text, and "for EditText it is always enabled". So the field kept its "10" and the result did not.
+
+The picture also shows the margins problem from earlier. In landscape, the result text, 124 dp up from the bottom, lands on the input field, and the button is pushed near the bottom edge.
+
+I didn't fix rotation in this app. The readme's suggestion, a `ViewModel` that keeps the result, is how [part 6](/blog/android-contacts-manager) keeps its data.
+
+## The fix, tested on a local copy
+
+Three small changes on a scratch branch of my clone. Nothing was pushed.
+
+```diff title="MainActivity.kt and activity_main.xml"
+ super.onCreate(savedInstanceState)
+ enableEdgeToEdge()
+ setContentView(R.layout.activity_main)
++ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
++    val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
++    v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
++    insets
++}
+ ...
+ convertButton.setOnClickListener {
+-    val enterUSD: String = editText.text.toString()
+-    val enterUSDdouble: Double = enterUSD.toDouble()
+-    var euros = makeConversion(enterUSDdouble)
+-    resultTextView.text = "$euros Euros"
++    val usd: Double? = editText.text.toString().toDoubleOrNull()
++    if (usd == null) {
++        editText.error = "Enter an amount in dollars"
++        return@setOnClickListener
++    }
++    resultTextView.text = "%.2f Euros".format(makeConversion(usd))
+ }
+
+ <!-- activity_main.xml -->
+-android:inputType="number"
++android:inputType="numberDecimal"
+```
+
+`return@setOnClickListener` leaves the lambda, not `onCreate`: a plain `return` isn't allowed there. `"%.2f".format(...)` rounds the result to cents.
+
+![Three screenshots of the fixed app. Left: the title now sits below the status bar. Middle: 10.50 typed, the result reads 9.98 Euros. Right: the field is empty, an error bubble says Enter an amount in dollars, and the old result 9.98 Euros is still shown.](/images/app-development/android-apps/android-currency-converter/after-the-fix.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Type 10.50, tap Convert | Field shows 1050, result "997.5 Euros" | Field shows 10.50, result "9.98 Euros" |
+| Empty field, tap Convert | `NumberFormatException`, the app closes | Error "Enter an amount in dollars"; 0 crash lines in the log, app still open |
+| Title position | Top at 69 px, under the status bar | Top at 205 px, below it |
+
+One thing the fix leaves behind: ✅ after the empty-field error, the old "9.98 Euros" is still on screen next to it. Clearing the result inside the `if` would make the screen consistent.
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code.** ✅ `git clone https://github.com/vineetganti/CurrencyConverter.git`.
+2. **Open it in Android Studio** 📘 and let it sync. Or build from the command line as above ✅: set `JAVA_HOME` to Android Studio's `jbr` folder, write `sdk.dir` into `local.properties`, then run `.\gradlew.bat assembleDebug`.
+3. **Make an emulator.** 📘 In Android Studio, open Device Manager and add a phone. ✅ I used a Pixel 4a with Android 17.
+4. **Install and start it.** ✅ `adb install -r app\build\outputs\apk\debug\app-debug.apk`, then start it from the launcher or with the `monkey` line above.
+5. **Try the three inputs.** ✅ 10 should give 9.5 Euros. 10.50 gives 1050 in the field. An empty field closes the app.
+6. **Read the crash.** ✅ `adb logcat -c` before the tap, then `adb logcat -d -s AndroidRuntime:E` after it.
+7. **Rotate it.** ✅ Use the emulator's rotate button, or `adb shell settings put system accelerometer_rotation 0` and then `adb shell settings put system user_rotation 1`. Set `user_rotation` back to `0` afterwards.
+8. **Apply the fix.** ✅ Make the three changes above, rebuild, reinstall and repeat steps 5 and 7.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| 10.50 shows as 1050 | `inputType="number"` accepts digits only | `numberDecimal` |
+| The app closes on an empty field | `"".toDouble()` throws `NumberFormatException` | `toDoubleOrNull()` and a message |
+| The title sits under the status bar | Edge to edge is enforced when targeting 35+ on Android 15+ | An insets listener that pads the root view |
+| After rotating, the result says 0 Euros | The activity is created again; a TextView doesn't save its text | A `ViewModel`, or `android:freezesText="true"` on the result |
+| Views overlap in landscape | 365 dp of fixed margins on a 393 dp screen | A vertical bias, guidelines or a `ScrollView` |
+| The build can't find the SDK | No `sdk.dir` in `local.properties` and no `ANDROID_HOME` | Put the SDK path in `sdk.dir`, or open the project once in Android Studio |
+| The result shows 9,98 on some phones | 📘 Kotlin's `format` uses "the default locale" | Pass a `Locale` if you need a dot |
+
+## What I learned
+
+- **Run it, then believe the readme.** Reading the code found the bugs, but only the emulator showed how bad the dot was, and that rotation keeps half the state.
+- **Silent is worse than loud.** The crash in bug 2 points at a line number. Bug 1 gives a wrong number and no clue.
+- **The platform changes under old code.** The status-bar problem comes from Android 15's edge-to-edge rule, not from anything in this code. Targeting a new API means taking on its new behaviour.
+- **Unused imports can be clues.** The two unused imports pointed at exactly the code that was missing.
+- **Fixed dp margins are fixed.** They don't shrink when the screen does.
+
+## What I'd do differently
+
+- Start with `numberDecimal` and `toDoubleOrNull()`, and test the empty field first.
+- Keep the result in a `ViewModel`, so rotation keeps it.
+- Use a vertical bias or a guideline for the result instead of a 124 dp margin.
+- Round money with `BigDecimal` rather than a `Double`. 10.50 × 0.95 is 9.975, which a double can't store exactly. This time `%.2f` printed 9.98, but money shouldn't depend on how a double happens to round.
+
+## Summary
+
+The Currency converter is a single Activity: `onCreate()` inflates a ConstraintLayout, `findViewById` fills four `lateinit` fields, and a click listener turns the text into a `Double`, multiplies by 0.95 and shows the result. Built again and run on an Android 17 emulator, it showed four things. `inputType="number"` drops the decimal point, so 10.50 becomes 1050 and the app shows 997.5 Euros. An empty field crashes `toDouble()` with `NumberFormatException` at line 35. Because the app targets API 36, Android draws it edge to edge, and without an insets listener the title sits under the status bar. Rotation creates a new activity: the EditText keeps its text, the result resets to "0 Euros", and the fixed margins overlap in landscape. Changing to `numberDecimal`, using `toDoubleOrNull()` with an error message and adding an insets listener fixed the first three, and I tested those on a local copy.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **Activity** | One screen, with a lifecycle Android controls | `MainActivity` |
+| **`onCreate()`** | The setup callback, run when the activity is created | Inflating the layout, finding the views |
+| **Inflate** | Turn layout XML into view objects | `setContentView` |
+| **ConstraintLayout** | Views placed by rules between edges, without nesting | The four views |
+| **dp** | A density-independent pixel: `px = dp * (dpi / 160)` | 25 dp = 69 px here |
+| **`findViewById`** | Get a handle to a view by its id | Four calls in `onCreate` |
+| **`lateinit`** | A non-null property assigned after construction | The four view fields |
+| **Listener** | Code handed to a view to run on an event | `setOnClickListener` |
+| **`inputType`** | What the keyboard offers and what the field accepts | Bug 1 |
+| **`NumberFormatException`** | Thrown when text isn't a number | Bug 2 |
+| **Edge to edge** | The app draws behind the system bars | Bug 3 |
+| **Insets** | How much of the window the system bars cover | The fix for bug 3 |
+| **Configuration change** | Rotation and similar; recreates the activity by default | Rotation |
+| **`freezesText`** | Whether a TextView saves its text across recreation | Rotation |
+
+### Test yourself
+
+<details>
+<summary>The keyboard showed a dot key. Why did 10.50 still become 1050?</summary>
+
+`inputType` both hints the keyboard and limits what the field accepts. With `number`, the field accepts whole numbers only, so it dropped the dot that the keyboard sent. `numberDecimal` adds `TYPE_NUMBER_FLAG_DECIMAL`, which allows a decimal point.
+
+</details>
+
+<details>
+<summary>The crash points at onCreate$lambda$0, but onCreate had finished long before the tap. Why that name?</summary>
+
+The click listener is a lambda written inside `onCreate`. The Kotlin compiler turns it into a separate method and names it after the function that contains it, so the name says where the code was written, not when it runs. The crash happened during the tap, at line 35.
+
+</details>
+
+<details>
+<summary>Why does the title sit under the status bar even though the code never asked for that on purpose?</summary>
+
+The app targets API 36. On Android 15 and later, apps that target 35 or higher are always drawn edge to edge, and Android 16 removed the opt-out for apps targeting 36. Without an insets listener, nothing moves the layout out from under the status bar.
+
+</details>
+
+<details>
+<summary>After a rotation, the input still said 10 but the result said 0 Euros. Why the difference?</summary>
+
+The rotation destroyed the activity and created a new one, which inflated the layout again with its XML text. An EditText always saves its text and gets it back. A TextView saves its text only if `freezesText` is set, so the result went back to its XML text, "0 Euros".
+
+</details>
+
+<details>
+<summary>What does return@setOnClickListener do in the fix, and why not a plain return?</summary>
+
+It leaves the click listener's lambda and skips the conversion. A plain `return` inside a lambda would mean returning from `onCreate`, which Kotlin doesn't allow here, so the label names which function to leave.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/CurrencyConverter](https://github.com/vineetganti/CurrencyConverter).
+- **Android:** [The activity lifecycle](https://developer.android.com/guide/components/activities/activity-lifecycle), [ConstraintLayout](https://developer.android.com/develop/ui/views/layout/constraint-layout), [screen densities and dp](https://developer.android.com/training/multiscreen/screendensities), [`inputType`](https://developer.android.com/reference/android/widget/TextView#attr_android:inputType) and [`InputType`](https://developer.android.com/reference/android/text/InputType), [`freezesText`](https://developer.android.com/reference/android/widget/TextView#attr_android:freezesText), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge), [Android 16 behaviour changes](https://developer.android.com/about/versions/16/behavior-changes-16), [configuration changes](https://developer.android.com/guide/topics/resources/runtime-changes), [ViewModel](https://developer.android.com/topic/libraries/architecture/viewmodel)
+- **Kotlin:** [`toDouble`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.text/to-double.html), [`toDoubleOrNull`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.text/to-double-or-null.html), [`lateinit`](https://kotlinlang.org/docs/properties.html#late-initialized-properties-and-variables), [`String.format`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.text/format.html)

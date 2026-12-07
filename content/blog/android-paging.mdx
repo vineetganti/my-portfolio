@@ -1,0 +1,601 @@
+---
+title: "Paging: a movie grid that loads as you scroll, a blank screen offline, and a page 501 that never comes"
+description: "Part 9 of Android, one app at a time. A Java app that shows TMDB's popular movies in a grid that loads 20 at a time as you scroll, with Paging 3's RxPagingSource, a Pager cached in a ViewModel, a load-state footer with Retry, RxJava and Hilt. Run on an Android 17 emulator, a rotation kept the grid without a single request, but a failed first load left a blank screen, the readme's header idea didn't change that, a wrong API key did the same, and the end of the list asked TMDB for page 501 forever."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 9
+tags: ["Android", "Java", "Paging 3", "RxJava", "Hilt"]
+---
+
+This app shows TMDB's popular movies as a two-column grid of posters, each with a rating badge, and keeps loading more as you scroll. There's no Next button, and no list of thousands loaded up front. It shows the same list as [part 7](/blog/android-movies), but it's built around **Paging 3**, the Jetpack library that loads a list one page at a time. It also brings in two new tools. **RxJava** returns a network call as a `Single`: one answer, delivered later. **Hilt** hands the activity a ready-made Glide image loader, so the activity doesn't build its own.
+
+I started learning Android on Udemy, and I built this app while following **Abbass Masri's Android course (Master Coding)** there. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/PagingApp](https://github.com/vineetganti/PagingApp). Its readme is a 64 KB walkthrough I wrote as I learned. Running the app confirmed what the readme says about rotation. It also showed that two of its claims about errors don't hold: a failed first load gives a blank screen, not a Retry button, and the header the readme suggests doesn't change that.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** `MoviePagingSource`, an `RxPagingSource`, asks TMDB's `movie/popular` for one page of 20 movies through Retrofit and RxJava. A `Pager` in `MovieViewModel` turns it into a stream of `PagingData` cached in the ViewModel. A `PagingDataAdapter` shows the stream, with a footer that shows the next page's load state. Hilt provides Glide.
+- **What works:** ✅ the launch requested pages 1 and 2, and six flings loaded pages 3 to 6. ✅ A rotation sent 0 requests and kept the same top row, as the readme says. ✅ With the network off while scrolling, the footer showed an error and a Retry button that worked once the network was back.
+- **A failed first load is blank:** ✅ offline at launch, the screen stayed empty, and the log line ended after "Paging Refresh Error: " with no exception. Turning the network back on didn't help; only restarting the app did. ✅ A wrong API key (HTTP 401) gave the same blank screen.
+- **The end of the list:** ✅ TMDB says there are 1001 pages but answers page 501 with HTTP 400. The app always asks for the next page, so its last screen is an "HTTP 400" footer whose Retry asks for page 501 again.
+- **Also ✅:** in landscape the grid keeps two columns of 1140 px cards; the first row sits under the status bar, whose icons are white on a light screen.
+- **Readme corrections:** "If the network fails, it shows an error with a **Retry** button at the bottom" holds only after the first page has loaded. The suggested `withLoadStateHeaderAndFooter` doesn't show the first load (✅ still blank). And `total_pages` isn't 499: it was 1001 on the day.
+- **The fix:** a full-screen spinner, message and Retry for the first load; plain messages for no connection, a rejected key and other HTTP codes; a `null` next key after page 500; columns by screen width; padding for the system bars. ✅ A message and a working Retry offline, the 401 named on screen, no request for page 501, four columns in landscape, and 0 crashes.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. **Paging** (this post): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb`, read the screen with `uiautomator dump`, and read the errors and a few added log lines with `adb logcat`.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The app called the live TMDB API, so the movies on screen are TMDB's popular list on that day. The posters in the screenshots are blurred, because the artwork belongs to the films' studios. Movie data comes from TMDB; neither the app nor this post is endorsed or certified by TMDB. Every request carries an API key, which is left out of all the logs here.
+
+Four extra local builds were used for experiments:
+- one that logs the page number of each request and the HTTP status of the answer, never the URL, which holds the key;
+- one with the readme's header suggestion;
+- one that starts at page 499, so the end of TMDB's list is a few flings away;
+- one with a made-up key.
+
+The fixes and experiments were made on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: a list that loads as you scroll
+
+The readme sums up the app: "As you scroll, more movies load automatically — no "Next page" button, no waiting on a giant list to load all at once." It names four parts. A `PagingSource` fetches one page. A `Pager` sets the page size. `PagingData` is the stream of pages. A `PagingDataAdapter` feeds that stream into a `RecyclerView`.
+
+<Callout type="analogy" title="The readme's librarian, as it actually ran">
+
+The readme explains Paging as a librarian: "The librarian hands you 20 books." As you near the end of them, the librarian is already fetching the next 20. The run found two gaps in that picture. If the library is closed when you arrive, this librarian says nothing and leaves you at an empty table, with a note in the log book that leaves out the reason. And this librarian never believes the shelves end. After the last shelf, the librarian goes for shelf 501, comes back empty-handed, and offers to try again, forever.
+
+</Callout>
+
+## Setup
+
+The commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). ✅ The build finished with `BUILD SUCCESSFUL`. The app reads its TMDB API key from `Utils.API_KEY`; to run it yourself, put your own free TMDB key there.
+
+## The ideas, shown on this app
+
+### One page at a time: the PagingSource
+
+```java title="MoviePagingSource.java (shortened)"
+public class MoviePagingSource extends RxPagingSource<Integer, Movie> {
+
+    @Override
+    public Integer getRefreshKey(@NonNull PagingState<Integer, Movie> pagingState) {
+        return null;
+    }
+
+    @Override
+    public Single<LoadResult<Integer, Movie>> loadSingle(@NonNull LoadParams<Integer> loadParams) {
+        try {
+            int page = loadParams.getKey() != null ? loadParams.getKey() : 1;
+            return APIClient.getAPIInterface()
+                    .getMoviesByPage(page)
+                    .subscribeOn(Schedulers.io())
+                    .map(MovieResponse::getMovies)
+                    .map(movies -> toLoadResult(movies, page))
+                    .onErrorReturn(LoadResult.Error::new);
+        } catch (Exception e) {
+            return Single.just(new LoadResult.Error(e));
+        }
+    }
+    private LoadResult<Integer, Movie> toLoadResult(
+            List<Movie> movies, int page){
+        return new LoadResult.Page(movies, page == 1 ? null : page - 1, page + 1);
+    }
+}
+```
+
+The key of each page is its page number. The first time, Paging passes no key, so the source asks for page 1. The answer is an RxJava `Single`, which delivers one value later, or an error. `subscribeOn(Schedulers.io())` sends the request off the main thread. `onErrorReturn` turns any failure into a `LoadResult.Error`, which Paging reports as a load state, so the app doesn't crash. A successful answer becomes a `LoadResult.Page`: the 20 movies, the key of the page before (`null` on page 1), and the key of the page after, which is always `page + 1`.
+
+### The key rides on every request
+
+```java title="APIClient.java (shortened)"
+client.addInterceptor(chain -> {
+    Request original = chain.request();
+    HttpUrl originalHttpUrl = original.url();
+    HttpUrl url = originalHttpUrl.newBuilder()
+            .addQueryParameter("api_key", API_KEY)
+            .build();
+    Request.Builder requestBuilder = original.newBuilder()
+            .url(url);
+    Request request = requestBuilder.build();
+    return chain.proceed(request);
+});
+Retrofit retrofit = new Retrofit.Builder().baseUrl(BASE_URL).client(client.build())
+        .addConverterFactory(GsonConverterFactory.create())
+        .addCallAdapterFactory(RxJava3CallAdapterFactory.create())
+        .build();
+...
+@GET("movie/popular")
+Single<MovieResponse> getMoviesByPage(@Query("page") int page);
+```
+
+An OkHttp interceptor sees every request on its way out and adds `api_key` to it. So the Retrofit method only takes the page, unlike part 7's `@Query("api_key")` parameter. `RxJava3CallAdapterFactory` is what lets the method return a `Single` instead of Retrofit's `Call`. The readme adds a warning next to the key: "In production, do not commit API keys to source control."
+
+### A Pager, kept in the ViewModel
+
+```java title="MovieViewModel.java (shortened)"
+Pager<Integer, Movie> pager = new Pager(
+        new PagingConfig(
+                20,
+                20,
+                false,
+                20,
+                20 * 499
+        ),
+        MoviePagingSource::new);
+// Flowable
+moviePagingDataFlowable = PagingRx.getFlowable(pager);
+CoroutineScope coroutineScope = ViewModelKt.getViewModelScope(this);
+moviePagingDataFlowable = PagingRx.cachedIn(moviePagingDataFlowable, coroutineScope);
+```
+
+The five numbers are:
+- a page size of 20;
+- a prefetch distance of 20, so the next page is requested when you're within 20 items of the end;
+- placeholders off;
+- a first load of 20;
+- at most 20 × 499 = 9,980 items kept in memory, because the readme's table says "TMDB's `total_pages` is 499."
+
+`PagingRx.getFlowable` turns the pager into an RxJava `Flowable`, a stream of `PagingData`. 📘 "The `cachedIn` operator makes the data stream shareable and caches the loaded data with the provided `CoroutineScope`." The scope here is the ViewModel's, and the ViewModel outlives a rotation.
+
+### The adapter, the footer, and Hilt
+
+```java title="MainActivity.java (shortened)"
+@AndroidEntryPoint
+public class MainActivity extends AppCompatActivity {
+    @Inject
+    RequestManager requestManager;
+    ...
+        if (Utils.API_KEY == null || Utils.API_KEY.isEmpty()) {
+            Toast.makeText(this, "Error in API key", Toast.LENGTH_SHORT).show();
+        }
+        moviesAdapter = new MoviesAdapter(new MovieComparator(), requestManager);
+        ...
+        moviesAdapter.addLoadStateListener(loadStates -> {
+            if (loadStates.getRefresh() instanceof LoadState.Error) {
+                Throwable error = ((LoadState.Error) loadStates.getRefresh()).getError();
+                Log.e("MainActivity", "Paging Refresh Error: ", error);
+            }
+            ... // the same for getAppend(), with "Paging Append Error: "
+            return null;
+        });
+        disposable.add(mainActivityViewModel.moviePagingDataFlowable
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(moviePagingData -> {
+                    moviesAdapter.submitData(getLifecycle(), moviePagingData);
+                }));
+    ...
+        binding.recyclerViewMovies.setAdapter(
+                moviesAdapter.withLoadStateFooter(
+                        new MoviesLoadStateAdapter(view -> moviesAdapter.retry())
+                )
+        );
+```
+
+`MoviesAdapter` extends `PagingDataAdapter`. It reads each movie with `getItem(position)`, which also tells Paging how far down you are, and a `MovieComparator` tells it which movies are the same. `withLoadStateFooter` adds one more item after the grid, from `MoviesLoadStateAdapter`. That item shows a spinner while the next page loads; if the load fails, it shows the error's text and a Retry button that calls `moviesAdapter.retry()`. A span lookup makes the footer as wide as both columns. The load-state listener is the only other place that sees errors, and it writes them to the log.
+
+```java title="AppModule.java and MovieApp.java"
+@Module
+@InstallIn(SingletonComponent.class)
+public class AppModule {
+    @Provides
+    @Singleton
+    public RequestManager getGlide(@ApplicationContext Context context){
+        return Glide.with(context).
+                applyDefaultRequestOptions(new RequestOptions()
+                        .error(R.drawable.ic_image)
+                        .placeholder(R.drawable.ic_image));
+    }
+}
+
+@HiltAndroidApp
+public class MovieApp extends Application {
+}
+```
+
+Hilt is a dependency-injection library: you say once how to build an object, and Hilt hands it to whoever asks. `@HiltAndroidApp` on the `Application` class sets it up. `AppModule` builds one Glide `RequestManager` for the whole app, with `ic_image` as the placeholder and error picture. `@AndroidEntryPoint` and `@Inject` on the activity's field are the asking.
+
+![How a page of movies reaches the grid. MoviePagingSource.loadSingle is given a page number and asks Retrofit for movie/popular?page=N; an OkHttp interceptor adds the API key to every request, and RxJava returns the answer as a Single. The source turns the MovieResponse into a LoadResult.Page with the movies, a previous key and a next key. A Pager, configured with pages of 20, builds a Flowable of PagingData, which the ViewModel caches in its scope so a rotation reuses it. MainActivity subscribes and calls submitData on MoviesAdapter, a PagingDataAdapter, which asks for the next page as you scroll near the end, and a LoadStateAdapter footer shows the append state. Hilt injects the Glide RequestManager that loads the posters.](/images/app-development/android-apps/android-paging/pipeline.svg)
+
+## What the emulator showed
+
+### Two pages at launch, then more as you scroll
+
+✅ With the build that logs page numbers, launching the app and flinging down six times gave:
+
+```text title="adb logcat -s PagingBlog, launch and six flings (✅, a local build that logs page numbers)" output
+20:40:50.987  request page=1
+20:40:53.721  page=1 -> HTTP 200
+20:40:53.773  request page=2
+20:40:53.922  page=2 -> HTTP 200
+20:40:56.152  request page=3
+20:40:56.320  page=3 -> HTTP 200
+20:40:57.775  request page=4
+20:40:57.985  page=4 -> HTTP 200
+20:40:59.143  request page=5
+20:40:59.312  page=5 -> HTTP 200
+20:41:00.372  request page=6
+20:41:00.541  page=6 -> HTTP 200
+```
+
+Page 1 took 2.7 s and later pages about 0.2 s each. Page 2 was requested 52 ms after page 1 arrived, before any scrolling. The first load is 20 movies, and the screen shows the first six. That leaves you 14 items from the end, inside the prefetch distance of 20, so Paging asks for the next page at once. The scrolling itself worked as the readme says, with no button to press.
+
+### A rotation keeps the grid
+
+✅ After the six flings, the top row showed the ratings 7.278 and 7.802. I turned the emulator to landscape. `onCreate` ran again, no request went out, and the same two cards were at the top. The readme says `cachedIn` caches "the stream within the ViewModel's lifetime, so config changes (rotation) don't trigger a re-fetch." ✅ Confirmed. Compare [part 7](/blog/android-movies), where every rotation fetched the list again.
+
+### Offline while scrolling: the footer works
+
+✅ With the grid loaded, I turned off Wi-Fi and mobile data (`adb shell svc wifi disable` and `svc data disable`) and flung down to the end of the loaded pages. The footer showed this, with a Retry button under it:
+
+```text title="The footer's text, offline while scrolling (✅)" output
+Unable to resolve host "api.themoviedb.org": No address associated with hostname
+```
+
+The cards just above it showed the placeholder picture, because Glide couldn't fetch their posters either. ✅ With the network back on, Retry loaded the next page and the footer went away. So for a failed *next* page, the readme is right. The message is the exception's own text, written for developers: the phone couldn't look up the server's name, which Java reports as an `UnknownHostException`.
+
+### Offline at launch: a blank screen
+
+✅ With the network off, I started the app fresh. The screen stayed empty: no posters, no spinner, no message and no Retry button. This was the whole log entry:
+
+```text title="adb logcat -d -s MainActivity:E, offline launch (✅)" output
+E MainActivity: Paging Refresh Error: 
+```
+
+There's no exception name and no stack trace after it. 📘 Android's `Log` explains why: "When calling the log methods that take a Throwable parameter, if any of the throwables in the cause chain is an UnknownHostException, then the stack trace is not logged." The one error you'd expect offline is the one that prints nothing.
+
+✅ I turned the network back on and waited 12 s: the screen was still blank. Nothing retries a failed first load, and the screen has nothing to tap. Only a force stop and a fresh start loaded the posters.
+
+**Correction:** the readme says "If the network fails, it shows an error with a **Retry** button at the bottom." That only happens once the first page is on screen. The footer shows the state of the *next* page; the first load has a state of its own, and the original only writes it to the log.
+
+![Three screenshots of the original app, posters blurred. Left: the grid starts at the very top of the screen, with the first row of posters behind the status bar; the rating badges read 0.0, 7.653, 8.4 and 6.441. Middle: started with Wi-Fi and mobile data off, the screen is empty; only the status bar's green battery shows. Right: scrolled down with the network off: the cards show a placeholder picture, and the footer says Unable to resolve host "api.themoviedb.org": No address associated with hostname, above a Retry button.](/images/app-development/android-apps/android-paging/before.webp)
+
+### The readme's header idea doesn't cover the first load
+
+The readme's fifth idea is aimed at exactly this: "Use `withLoadStateHeaderAndFooter` to also show the *initial* loading spinner at the top before any data arrives — better than a blank screen." ✅ I built that, with the same `MoviesLoadStateAdapter` as both header and footer, and launched it offline. The screen was still blank, with the same one-line log.
+
+📘 The adapter docs say what the header shows: `withLoadStateHeaderAndFooter` creates "a ConcatAdapter with the provided LoadStateAdapters displaying the LoadType.PREPEND and LoadType.APPENDs as list items". The load-state guide says the same: "You can monitor the prepend state for the header and the append state for the footer using the `CombinedLoadStates` object." Paging reports three load types:
+- **REFRESH:** the first load.
+- **PREPEND:** pages before the first one shown.
+- **APPEND:** pages after the last one shown.
+
+The header shows PREPEND, and page 1 has no page before it, so the header never has anything to show. **Correction:** the header idea doesn't replace the blank screen. The first load needs its own view.
+
+![Which load state each part of the screen shows. Paging reports three: REFRESH, the first load; PREPEND, pages before the first one shown; and APPEND, pages after the last. In the original app the footer from withLoadStateFooter shows APPEND, so losing the network while scrolling gives a message and a Retry button, but REFRESH is only written to the log, so a failed first load leaves a blank screen. The readme's suggestion, withLoadStateHeaderAndFooter, adds a header for PREPEND, which still leaves REFRESH unshown; that was run offline and the screen stayed blank. The fix adds a full-screen spinner, message and Retry button driven by REFRESH.](/images/app-development/android-apps/android-paging/load-states.svg)
+
+### A wrong key is blank too
+
+✅ With a made-up key, TMDB answered 401 and the screen stayed blank. This time the log did name the exception:
+
+```text title="adb logcat, a build with a made-up key (✅, shortened)" output
+PagingBlog: request page=1
+PagingBlog: page=1 -> HTTP 401
+MainActivity: Paging Refresh Error: 
+MainActivity: retrofit2.adapter.rxjava3.HttpException: HTTP 401 
+MainActivity: 	at retrofit2.adapter.rxjava3.BodyObservable$BodyObserver.onNext(BodyObservable.java:57)
+```
+
+📘 The app's "Error in API key" toast only checks that the key isn't `null` or empty, so a wrong key gets past it.
+
+### Page 501: an error at the end of every list
+
+✅ TMDB's page 1 reported `total_pages` 1001 and `total_results` 20001. Page 500 returned 20 movies. Page 501 got this:
+
+```text title="TMDB's answer to page 501 (✅, HTTP 400)" output
+{"success":false,"status_code":22,"status_message":"Invalid page: Pages start at 1 and max at 500. They are expected to be an integer."}
+```
+
+The original source's next key is always `page + 1`, so after page 500 it asks for 501. To reach the end without 500 flings, a local build started at page 499:
+
+```text title="adb logcat -s PagingBlog, starting at page 499 (✅)" output
+PagingBlog: request page=499
+PagingBlog: page=499 -> HTTP 200
+PagingBlog: request page=498
+PagingBlog: request page=500
+PagingBlog: page=498 -> HTTP 200
+PagingBlog: page=500 -> HTTP 200
+PagingBlog: request page=501
+PagingBlog: page=501 -> HTTP 400
+```
+
+✅ The footer showed "HTTP 400" and a Retry button. ✅ Retry asked for page 501 again and got 400 again. So every scroll to the end of the list ends on an error, with a button that can never succeed. 📘 For `LoadResult.Page`, the next key is the "Key for next page if more data can be loaded in that direction, null otherwise." The source never returns `null`.
+
+The readme's "TMDB's `total_pages` is 499" may have been true when it was written. ✅ On the day of this run, page 1 said 1001, and the real limit was 500 pages, whatever `total_pages` says.
+
+![Two screenshots at the end of TMDB's list, posters blurred. Left, the original: the last row of page 500, then the footer HTTP 400 and a Retry button. Right, after the fix: the same last row, and nothing below it.](/images/app-development/android-apps/android-paging/page-501.webp)
+
+![Where the pages end. TMDB's first page reports total_pages 1001, but it serves only pages 1 to 500 and answers page 501 with HTTP 400 and the message Invalid page: Pages start at 1 and max at 500. The original MoviePagingSource always returns page + 1 as the next key, so after page 500 it asks for 501, the footer shows HTTP 400 and Retry, and Retry asks for 501 again. The fix sets the next key to null after page min(total_pages, 500), so Paging stops.](/images/app-development/android-apps/android-paging/last-page.svg)
+
+### Landscape, the status bar, and smaller things
+
+✅ In landscape, the grid kept two columns, so each card was 1140 px wide. The poster keeps its shape, which leaves it in the middle of the card with white space on both sides.
+
+✅ In portrait, the first row starts at y = 20 px, under the 136 px status bar. The app targets API 36, so Android 17 draws it edge to edge, as in [part 7](/blog/android-movies). The status bar's clock and icons are white, so on the empty light screen only the green battery shows. `MainActivity` imports `EdgeToEdge`, `ViewCompat` and `WindowInsetsCompat` but never uses them.
+
+Smaller things, ✅ in the screenshots. The ratings show TMDB's raw value, such as "7.653", and "0.0" on the first card. The cards show only the rating, no title; the readme's third idea says as much: "The current cards only display rating."
+
+## The fix, tested on a local copy
+
+Changes on a scratch branch of my clone; nothing was pushed.
+
+```diff title="MoviePagingSource.java"
+ public class MoviePagingSource extends RxPagingSource<Integer, Movie> {
++    private static final int TMDB_LAST_PAGE = 500;   // TMDB answers HTTP 400 for page 501 and later
+     ...
+                     .subscribeOn(Schedulers.io())
+-                    .map(MovieResponse::getMovies)
+-                    .map(movies -> toLoadResult(movies, page))
++                    .map(response -> toLoadResult(response, page))
+                     .onErrorReturn(LoadResult.Error::new);
+     ...
+-    private LoadResult<Integer, Movie> toLoadResult(
+-            List<Movie> movies, int page){
+-        return new LoadResult.Page(movies, page == 1 ? null : page - 1, page + 1);
++    private LoadResult<Integer, Movie> toLoadResult(MovieResponse response, int page) {
++        int lastPage = Math.min(response.getTotalPages(), TMDB_LAST_PAGE);
++        Integer nextKey = page < lastPage ? page + 1 : null;   // null: no more pages
++        return new LoadResult.Page<>(response.getMovies(), page == 1 ? null : page - 1, nextKey);
+     }
+```
+
+```java title="util/Errors.java (new)"
+public final class Errors {
+    private Errors() {}
+
+    // A message for the screen; the raw exception text is for the log
+    public static String describe(Throwable error) {
+        if (error instanceof HttpException) {
+            int code = ((HttpException) error).code();
+            if (code == 401) return "TMDB didn't accept the API key (HTTP 401).";
+            return "TMDB answered with HTTP " + code + ".";
+        }
+        if (error instanceof IOException) return "No connection. Check the network and try again.";
+        return "Couldn't load movies.";
+    }
+}
+```
+
+```diff title="MainActivity.java"
++        binding.firstLoadRetry.setOnClickListener(view -> moviesAdapter.retry());
+         moviesAdapter.addLoadStateListener(loadStates -> {
++            // The footer only shows APPEND; the first load (REFRESH) gets its own full-screen state
++            LoadState refresh = loadStates.getRefresh();
++            boolean nothingYet = moviesAdapter.getItemCount() == 0;
++            boolean failed = nothingYet && refresh instanceof LoadState.Error;
++            binding.firstLoadProgress.setVisibility(nothingYet && refresh instanceof LoadState.Loading ? View.VISIBLE : View.GONE);
++            binding.firstLoadError.setVisibility(failed ? View.VISIBLE : View.GONE);
++            binding.firstLoadRetry.setVisibility(failed ? View.VISIBLE : View.GONE);
++            if (failed) {
++                binding.firstLoadError.setText(Errors.describe(((LoadState.Error) refresh).getError()));
++            }
+             ... // the two Log.e calls stay
+     ...
+-        GridLayoutManager gridLayoutManager = new GridLayoutManager(this, 2);
++        int columns = Math.max(2, getResources().getConfiguration().screenWidthDp / 180);
++        GridLayoutManager gridLayoutManager = new GridLayoutManager(this, columns);
+         binding.recyclerViewMovies.setLayoutManager(gridLayoutManager);
+-        binding.recyclerViewMovies.addItemDecoration(new GridSpace(2, 20, true));
++        binding.recyclerViewMovies.addItemDecoration(new GridSpace(columns, 20, true));
++
++        // Edge to edge: keep the first and last rows clear of the system bars
++        ViewCompat.setOnApplyWindowInsetsListener(binding.recyclerViewMovies, (v, insets) -> {
++            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
++            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++            return insets;
++        });
+     ...
+-                return (position == moviesAdapter.getItemCount() && moviesAdapter.getItemCount() > 0) ? 2 : 1;
++                return (position == moviesAdapter.getItemCount() && moviesAdapter.getItemCount() > 0) ? columns : 1;
+```
+
+```diff title="activity_main.xml (shortened)"
+     <androidx.recyclerview.widget.RecyclerView
+         android:id="@+id/recyclerViewMovies"
+         android:layout_width="match_parent"
+         android:layout_height="0dp"
++        android:clipToPadding="false"
+         ... />
+
++    <LinearLayout
++        android:id="@+id/firstLoadState"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        android:gravity="center"
++        android:orientation="vertical"
++        android:padding="24dp"
++        app:layout_constraintBottom_toBottomOf="parent"
++        app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
++        app:layout_constraintTop_toTopOf="parent">
++
++        <ProgressBar
++            android:id="@+id/firstLoadProgress"
++            ...
++            android:visibility="gone" />
++
++        <TextView
++            android:id="@+id/firstLoadError"
++            ...
++            android:gravity="center"
++            android:textSize="16sp"
++            android:visibility="gone" />
++
++        <Button
++            android:id="@+id/firstLoadRetry"
++            ...
++            android:layout_marginTop="12dp"
++            android:text="Retry"
++            android:visibility="gone" />
++    </LinearLayout>
+```
+
+```diff title="themes.xml and MoviesLoadStateAdapter.java"
+     <style name="Base.Theme.PagingApp" parent="Theme.Material3.DayNight.NoActionBar">
+         ...
++        <item name="android:windowLightStatusBar">true</item>
+     </style>
+
+-                mErrorMsg.setText(loadStateError.getError().getLocalizedMessage());
++                mErrorMsg.setText(Errors.describe(loadStateError.getError()));
+```
+
+- **The last page has a `null` next key.** `MovieResponse` already reads `total_pages`, so the source now keeps the whole response and stops at the smaller of that and 500. 📘 The paging guide says: "Pass `null` for `nextKey` or `prevKey` if no more data can be loaded in that direction." ✅ Started at page 499, it loaded 499, then 498 and 497 before it and 500 after it. It never asked for 501, and the list ended with no footer.
+- **The first load gets its own view.** 📘 The load-state guide describes two places to show a state: "handling the main content visibility (like a full-screen refresh spinner) or inserting loading items directly into your `LazyColumn` stream (like a footer spinner)." The footer is the second kind; the fix adds the first. A centred spinner, message and Retry button follow REFRESH, but only while the grid is empty. Retry calls the adapter's `retry()`, which 📘 is there to "Retry any failed load requests that would result in a LoadState.Error update to this PagingDataAdapter."
+- **Plain messages, in both places.** `Errors.describe` turns an `HttpException` into its code, with the key named for a 401, and any `IOException` into "No connection". `UnknownHostException` is an `IOException`, so the offline case gets the "No connection" message. The full screen and the footer use the same messages. The `Log.e` calls stay for developers.
+- **The grid:** one column per 180 dp of width, at least two. As in part 7, ✅ that's 2 columns at 393 dp in portrait and 4 at 851 dp in landscape. The insets listener pads the grid by the system bars, `clipToPadding="false"` lets cards scroll under them, and `windowLightStatusBar` makes the status bar's icons dark on the light theme.
+
+![Three screenshots of the fixed app. Left: the grid starts below the status bar, whose clock and icons are now dark, posters blurred. Middle: started offline, the screen says No connection. Check the network and try again. above a Retry button. Right: with a made-up API key, the screen says TMDB didn't accept the API key (HTTP 401). above a Retry button.](/images/app-development/android-apps/android-paging/after-the-fix.webp)
+
+![Two landscape screenshots, posters blurred. Top, the original: two very wide cards per row, each poster in the middle of its card with white space on both sides. Bottom, after the fix: four cards per row, each poster filling its card.](/images/app-development/android-apps/android-paging/landscape.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Launch | The first row at y = 20 px, under the status bar | The first poster at y = 156 px, below the 136 px status bar |
+| Offline launch | Blank; a log line with no exception | "No connection. Check the network and try again." and Retry |
+| Network back on | Still blank after 12 s; only a restart helped | Retry loads the grid |
+| Offline while scrolling | Footer: `Unable to resolve host "api.themoviedb.org": ...` and Retry | Footer: "No connection. Check the network and try again." and Retry; Retry works |
+| A made-up API key | Blank; HTTP 401 only in the log | "TMDB didn't accept the API key (HTTP 401)." and Retry |
+| The end of the list, from page 499 | Page 501, an "HTTP 400" footer; Retry asks for 501 again | Stops after page 500, no footer |
+| Landscape | 2 columns, 1140 px cards | 4 columns, 560 px cards |
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code and a key.** ✅ `git clone https://github.com/vineetganti/PagingApp.git`, and put your own TMDB API key in `Utils.API_KEY`.
+2. **Build, install and start it.** ✅ As in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line); the package is `com.vineetganti.pagingapp`.
+3. **Count the requests.** ✅ In `APIClient`'s interceptor, log the page number and the status, never the URL, which holds the key:
+
+   ```java title="APIClient.java, a logging change for counting (local only)"
+   String page = originalHttpUrl.queryParameter("page");   // logs the page only, never the URL (it holds the key)
+   android.util.Log.d("PagingBlog", "request page=" + page);
+   okhttp3.Response response = chain.proceed(request);
+   android.util.Log.d("PagingBlog", "page=" + page + " -> HTTP " + response.code());
+   return response;
+   ```
+
+   Then read `adb logcat -s PagingBlog` while you scroll and rotate.
+4. **Go offline.** ✅ `adb shell svc wifi disable` and `adb shell svc data disable`, then start the app and read `adb logcat -d -s MainActivity:E`. Use `enable` to turn the network back on.
+5. **Reach the end.** ✅ In `loadSingle`, change the default page from `1` to `499` and fling to the bottom.
+6. **Apply the fix** ✅ and repeat steps 3 to 5.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| A blank screen, no message | The first load failed; the footer only shows the next page's state | Show the REFRESH state yourself: spinner, message, Retry |
+| `Paging Refresh Error:` with nothing after it | `Log` leaves out the stack trace for an `UnknownHostException` | Put a message on screen; log `error.toString()` if you need the name |
+| A header that never shows on the first load | The header shows PREPEND, not REFRESH | Use the REFRESH state |
+| HTTP 400 at the end of the list | The next key is always `page + 1`; TMDB stops at page 500 | Return `null` as the next key after the last page |
+| `Unable to resolve host ...` in the footer | `getLocalizedMessage()` is written for developers | Map exceptions to plain messages |
+| Page 2 requested before you scroll | A first load of 20 with a prefetch distance of 20 | Expected; a smaller prefetch distance waits longer |
+| A wrong key, a blank screen and no toast | The toast only checks for an empty key | Show the 401 on screen |
+| The first row under the status bar | Edge to edge, with `targetSdk` 36 | Pad the list by the system-bar insets |
+
+## What I learned
+
+- **A paged list has three load states, and a footer covers one.** The next page's errors had a home; the first page's had none, so the most likely failure left a blank screen.
+- **The end of a list is an answer, not an error.** A `null` next key is how a source says "that's all"; without it, the last screen of the list was a 400.
+- **Logs can hide the error you most need.** `Log` leaves out the stack trace for an `UnknownHostException`, which turned the offline failure into an empty line.
+- **`cachedIn` did what it promised.** A rotation cost no requests and kept the scroll position, where part 7 refetched every time.
+- **A readme's suggestions need a run too.** The header idea sounded right and changed nothing; the docs had the reason.
+
+## What I'd do differently
+
+- Keep the API key out of the code: in `local.properties`, which isn't committed, passed into the build as a `BuildConfig` field, as the readme's first idea says. Treat any key that was ever committed as public: revoke it and create a new one.
+- Put the title on each card, round the rating to one decimal, and show TMDB's attribution. 📘 TMDB says "every application that uses our data or images is required to properly attribute TMDB as the source".
+- Add pull-to-refresh with `moviesAdapter.refresh()`, as the readme's fourth idea says, and make `getRefreshKey` return a page near the one on screen instead of `null`, so a refresh doesn't jump back to page 1.
+- Unit-test `MoviePagingSource`, as the readme's 19th idea suggests. A test with a fake page 500 would have shown the missing `null`.
+- Base `maxSize` on the 500-page limit, not on the readme's old 499.
+
+## Summary
+
+The Paging app shows TMDB's popular movies in a grid that loads 20 at a time as you scroll. An `RxPagingSource` fetches each page through Retrofit and RxJava, with the API key added by an OkHttp interceptor. A `Pager` cached in the ViewModel streams `PagingData` to a `PagingDataAdapter` with a load-state footer, and Hilt provides Glide. Built again and run on an Android 17 emulator, the scrolling worked, a rotation cost 0 requests, and the footer's Retry worked for a page that failed while scrolling. But a failed first load, offline or with a wrong key, left a blank screen and, offline, a log line with no exception. The readme's header idea didn't change that, because the header shows PREPEND, not the first load. The source's next key is never `null`, so the end of TMDB's 500 pages became an endless HTTP 400. The readme's claim about Retry, its header idea and its 499 pages were corrected. On a local copy, a full-screen state for the first load, plain error messages, a `null` next key after page 500, columns by width and padding for the system bars fixed all of it.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **`PagingSource`** | Loads one page for a key | `MoviePagingSource` |
+| **`LoadResult.Page`** | The items plus the keys before and after; `null` means none | Page 501 |
+| **`RxPagingSource` and `Single`** | A source that answers with one RxJava value, later | `loadSingle` |
+| **`Pager` and `PagingConfig`** | Page size, prefetch distance, first load, memory cap | `MovieViewModel` |
+| **`cachedIn`** | Keeps the loaded pages for the life of a scope | 0 requests on rotation |
+| **`PagingDataAdapter`** | A `RecyclerView` adapter fed by `submitData` | `MoviesAdapter` |
+| **Load states** | REFRESH, PREPEND and APPEND, each loading, not loading or failed | The blank screen |
+| **`LoadStateAdapter`** | A list item for one load state: a spinner, or an error and Retry | The footer |
+| **OkHttp interceptor** | Changes every request on its way out | The API key |
+| **Hilt** | Builds an object once and injects it where it's asked for | Glide's `RequestManager` |
+
+### Test yourself
+
+<details>
+<summary>Offline at launch the screen stayed blank, but offline while scrolling a Retry button appeared. Why the difference?</summary>
+
+The footer from `withLoadStateFooter` shows the APPEND state, the loading of the next page. A failure while scrolling is an APPEND error, so the footer showed it with Retry. A failure at launch is a REFRESH error, and the original only logs that, so nothing appears on screen.
+
+</details>
+
+<details>
+<summary>Why did the offline log line say only "Paging Refresh Error:", with nothing after it?</summary>
+
+The error was an `UnknownHostException`: with no network, the phone couldn't look up `api.themoviedb.org`. Android's `Log` leaves out the stack trace when any throwable in the cause chain is an `UnknownHostException`, and the stack trace is also where the exception's name would have been.
+
+</details>
+
+<details>
+<summary>The readme suggests withLoadStateHeaderAndFooter for the first load. Why did the screen stay blank?</summary>
+
+The header shows the PREPEND state, pages before the first one shown. The first load is REFRESH, and page 1 has no page before it, so the header has nothing to show. The first load needs its own view, driven by `loadStates.getRefresh()`.
+
+</details>
+
+<details>
+<summary>At the end of the list, the original showed "HTTP 400" and Retry never helped. What should the source return instead?</summary>
+
+A `LoadResult.Page` with `null` as the next key once there are no more pages: here, after page `min(total_pages, 500)`. With a `null` next key, Paging stops asking. The original returned `page + 1` every time, so it asked for page 501, which TMDB rejects, and Retry asked for the same page again.
+
+</details>
+
+<details>
+<summary>After a rotation, no request went out and the same row stayed on top. Which two pieces make that work?</summary>
+
+The ViewModel, which survives the rotation, and `PagingRx.cachedIn(..., viewModelScope)`, which keeps the loaded pages for as long as that ViewModel lives. The new activity subscribes to the same cached stream, gets the pages it already had, and the grid comes back where it was.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/PagingApp](https://github.com/vineetganti/PagingApp).
+- **Paging 3:** [overview](https://developer.android.com/topic/libraries/architecture/paging/v3-overview), [load and display paged data](https://developer.android.com/topic/libraries/architecture/paging/v3-paged-data), [manage and present loading states](https://developer.android.com/topic/libraries/architecture/paging/load-state), [`PagingDataAdapter`](https://developer.android.com/reference/androidx/paging/PagingDataAdapter), [`PagingSource.LoadResult.Page`](https://developer.android.com/reference/androidx/paging/PagingSource.LoadResult.Page)
+- **Android:** [`Log`](https://developer.android.com/reference/android/util/Log), [ViewModel overview](https://developer.android.com/topic/libraries/architecture/viewmodel), [Hilt](https://developer.android.com/training/dependency-injection/hilt-android), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge)
+- **Libraries:** [Retrofit](https://square.github.io/retrofit/), [OkHttp interceptors](https://square.github.io/okhttp/features/interceptors/), [RxJava](https://github.com/ReactiveX/RxJava), [Glide](https://bumptech.github.io/glide/)
+- **TMDB:** [popular movies](https://developer.themoviedb.org/reference/movie-popular-list), [logos and attribution](https://www.themoviedb.org/about/logos-attribution)

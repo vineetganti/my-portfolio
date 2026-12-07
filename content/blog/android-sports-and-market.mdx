@@ -1,0 +1,337 @@
+---
+title: "Sports and market lists: RecyclerView, an adapter and a click that finds its row"
+description: "Part 3 of Android, one app at a time. Two small Java apps, a list of sports cards and a market menu, that use the same five pieces: a data class, a RecyclerView, an adapter, a ViewHolder and a click listener. Built again and run on an Android 17 emulator, with recycling measured (100 cards, 7 views), a readme section that describes a different app, a deprecated position method, and images that don't fill their cards."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 3
+tags: ["Android", "Java", "RecyclerView", "Adapter", "CardView"]
+---
+
+Parts 1 and 2 had a few fixed views each. Most real screens are lists: messages, contacts, products, songs. This part covers two small Java apps that both show a list and react to a tap. **SportsApp** shows five sports as big picture cards; **MarketApp** shows six market sections, each with an icon, a title and a line of text. A tap shows a short message, called a **toast**, naming what you tapped. Under the pictures, the two apps are the same code with different names, so one post covers both.
+
+I started learning Android on Udemy, and I built both apps while following **Abbass Masri's Android course (Master Coding)** there. All credit for the apps and the teaching goes to him. My copies are at [github.com/vineetganti/SportsApp](https://github.com/vineetganti/SportsApp) and [github.com/vineetganti/MarketApp](https://github.com/vineetganti/MarketApp). SportsApp's readme is a learning journal I filled in as I went; MarketApp has no readme, so its part here is written from the code. Its "Why did I build this?" answer still holds for the whole series: the end goal is a chat app of my own, and these small apps are the way there.
+
+<Callout type="note" title="TL;DR">
+
+- **Five pieces:** a data class (`Sport`, `Item`), a `RecyclerView`, an **adapter** that makes and fills card views, a **ViewHolder** that holds one card's views, and a listener interface that carries a tap back to the activity. ✅ Tapping Tennis shows "You chose: Tennis".
+- **Recycling, measured:** on a local copy with 100 cards, ✅ scrolling from top to bottom created **7** card views and bound them **100** times.
+- **The readme:** its `onCreate()` walkthrough describes a `GridView` of four shapes with two columns. That's [part 4](/blog/android-volume-area)'s code. ✅ This app shows one column of five cards.
+- **Things the emulator showed:** ✅ the Tennis picture leaves black bands in its card, the last card runs under the gesture bar, and the build notes a deprecated API, `getAdapterPosition()`.
+- **The fix,** tested on a local copy: `centerCrop`, a bottom inset on the list, `getBindingAdapterPosition()` with a `NO_POSITION` check, and a listener that is no longer `static`. ✅ No bands, the last card ends above the bar, no deprecation note, and taps still work after rotating.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. **Sports and market lists** (this post): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from each project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb` and read the screen with `uiautomator dump`.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The fixes and the recycling experiment were made on a local copy. The repos on GitHub are unchanged.
+
+</Callout>
+
+## The goal: a list you can tap
+
+![Three screenshots. Left: SportsApp, a photo of sports gear at the top and below it big rounded cards with pictures, labelled Football, Basketball and VolleyBall. Middle: the same app further down, with a toast at the bottom that says You chose: Tennis. Right: MarketApp, a Hello summer header over a dark list of Fruits, Vegetables, Bakery and Beverage, each with an icon and a line of text, and a toast that says You Choose: Bakery.](/images/app-development/android-apps/android-sports-and-market/two-lists.webp)
+
+Both screens are a header image on top and a scrolling list below it. In SportsApp each row is a `CardView`, which 📘 the reference describes as "A FrameLayout with a rounded corner background and shadow", holding a full-size picture and the sport's name. In MarketApp each row is a plain `ConstraintLayout` with an icon on the left and two lines of white text on a dark background.
+
+<Callout type="analogy" title="A waiter with seven plates">
+
+The menu has a hundred dishes, but the waiter carries only a few plates. When a diner finishes, the waiter doesn't throw the plate away: he takes it back to the kitchen, puts the next dish on it, and brings it out again. The **RecyclerView** is the waiter, each **ViewHolder** is a plate, the **adapter** is the kitchen that puts food on plates, and the data list is the menu.
+
+</Callout>
+
+## Setup
+
+The commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line), run once per repo. The SportsApp build ended with a note that comes back later:
+
+```text title="The Gradle output for SportsApp, first build of this project (✅)" output
+Note: ...\SportsApp\app\src\main\java\com\example\sportsapp\CustomAdapter.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+BUILD SUCCESSFUL in 50s
+```
+
+MarketApp printed the same note for its `MyAdapter.java`. These two apps are in Java, not Kotlin like parts 1 and 2; the course teaches both.
+
+## The ideas, shown on these apps
+
+![The pieces of a RecyclerView list in the Sports app. A List of Sport objects holds the data. CustomAdapter turns positions into card views: it inflates card_item_layout into a SportsViewHolder and fills its text and image. RecyclerView asks the adapter for cards as it scrolls, and LinearLayoutManager decides where each card goes, one under another. A tap on a card reaches the holder's onClick, which calls the ItemClickListener that MainActivity implements, and MainActivity shows a Toast such as You chose: Tennis.](/images/app-development/android-apps/android-sports-and-market/adapter-pieces.svg)
+
+### The data: one small class per row
+
+```java title="app/src/main/java/com/example/sportsapp/Sport.java (getters and setters left out)"
+public class Sport {
+    String sportName;
+    int sportImg;
+
+    public Sport(String sportName, int sportImg) {
+        this.sportName = sportName;
+        this.sportImg = sportImg;
+    }
+}
+```
+
+`sportImg` is an `int` because Android refers to a picture in `res/drawable` by a generated number, such as `R.drawable.football`. MarketApp's `Item` has the same shape with one more field, a description. `MainActivity` builds the list by hand: five `Sport` objects in SportsApp and six `Item`s in MarketApp, added one by one to an `ArrayList`.
+
+### RecyclerView, the adapter and the ViewHolder
+
+📘 Android's RecyclerView guide gives each piece one job. "The `Adapter` creates `ViewHolder` objects as needed and also sets the data for those views." "The `ViewHolder` is a wrapper around a `View` that contains the layout for an individual item in the list." "The *layout manager* arranges the individual elements in your list." The adapter has three methods to write:
+
+```java title="CustomAdapter.java, the three methods RecyclerView calls"
+@Override
+public SportsViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+    View itemView = LayoutInflater.from(parent.getContext())
+            .inflate(R.layout.card_item_layout, parent, false);
+    return new SportsViewHolder(itemView);
+}
+
+@Override
+public void onBindViewHolder(@NonNull SportsViewHolder holder, int position) {
+    Sport sport = sportList.get(position);
+    holder.textView.setText(sport.getSportName());
+    holder.imageView.setImageResource(sport.getSportImg());
+}
+
+@Override
+public int getItemCount() {
+    return sportList.size();
+}
+```
+
+📘 The guide on the first two: `onCreateViewHolder` "creates and initializes the `ViewHolder` and its associated `View`, but does *not* fill in the view's contents", and `onBindViewHolder` "fetches the appropriate data and uses the data to fill in the view holder's layout." The `false` in `inflate(..., parent, false)` means "don't add this view to the parent yet"; RecyclerView adds it itself when it's ready.
+
+`MainActivity` puts the pieces together in three lines: `new CustomAdapter(sportList)`, `recyclerView.setLayoutManager(new LinearLayoutManager(this))`, and `recyclerView.setAdapter(myAdapter)`. 📘 `LinearLayoutManager` is "A `RecyclerView.LayoutManager` implementation which provides similar functionality to `ListView`": one row under another.
+
+### Recycling, measured
+
+The name says the main idea. 📘 "When an item scrolls off the screen, RecyclerView doesn't destroy its view. Instead, RecyclerView reuses the view for new items that have scrolled onscreen." With five cards you can't see that happen, so on a scratch branch I repeated the five sports 20 times to make 100 cards, added a `Log.d` line to `onCreateViewHolder` and another to `onBindViewHolder`, and swiped from the top of the list to the bottom.
+
+```text title="adb logcat -s Recycle:D, counted (✅)" output
+create: 7  bind: 100  max position: 99
+```
+
+![Recycling, measured. On a local copy the five sports were repeated 20 times to make 100 cards, and two log lines counted the adapter's calls while swiping from top to bottom. About three cards fit on screen. When card 40 scrolls off the top, its view is not destroyed: it is bound to position 44 and comes back at the bottom. Over the whole scroll onCreateViewHolder ran 7 times and onBindViewHolder ran 100 times, once for each position from 0 to 99.](/images/app-development/android-apps/android-sports-and-market/recycling.svg)
+
+About three cards fit on the screen at once, and RecyclerView made seven views in total: the visible ones and a few spares. Every other card reused one of those seven and only ran `onBindViewHolder` again. That's why `onBindViewHolder` must set *everything* a row shows: a recycled view still has the text and image of the last row it showed.
+
+### A click, from the card back to the activity
+
+A view knows it was tapped, but not which sport it shows. The apps pass the tap back in two steps. The ViewHolder listens to its own card and asks for its position; the activity implements a one-method interface and turns the position into a sport:
+
+```java title="The tap path in CustomAdapter.java and MainActivity.java"
+public interface ItemClickListener {
+    void onItemClick(View view, int position);
+}
+
+// in SportsViewHolder
+public void onClick(View v) {
+    if (clickListener != null) {
+        clickListener.onItemClick(v, getAdapterPosition());
+    }
+}
+
+// in MainActivity, which implements ItemClickListener
+public void onItemClick(View view, int position) {
+    Toast.makeText(this, "You chose: " + sportList.get(position).getSportName(),
+            Toast.LENGTH_SHORT).show();
+}
+```
+
+✅ Tapping the Tennis card showed "You chose: Tennis", and in MarketApp tapping Bakery showed "You Choose: Bakery", the spelling in its code. The readme says `LENGTH_SHORT` shows the toast "for ~2 seconds". 📘 The reference doesn't give a number: "Show the view or text notification for a short period of time. This time could be user-definable."
+
+## What the emulator showed
+
+### The readme's walkthrough describes a different app
+
+In its section on `onCreate()`, the SportsApp readme says the method finds `R.id.gridView`, fills an `ArrayList<Shape>` "with four shapes", and calls `gridView.setNumColumns(2)`. Its table of views says the RecyclerView is "arranged in a grid strictly with 2 columns", and its table of layouts says the ConstraintLayout is there "to create a grid view of various shapes". None of that is in SportsApp. It is the code of the Volume and area app, [part 4](/blog/android-volume-area): apart from trailing spaces, the paragraph is the same as the one in that app's readme, which is dated a day earlier.
+
+✅ On the emulator SportsApp shows one column of five cards, as `LinearLayoutManager` says it should. The readme's own code walkthrough further down, which goes through `MainActivity.java` line by line, is correct.
+
+### Pictures that don't fill their cards
+
+![Two screenshots of the bottom of the Sports list. Left, before the fix: the Tennis picture is shorter than its card, so black bands show above and below it, and the bottom of the Ping Pong card is under the gesture bar. Right, after the fix: every picture fills its card edge to edge, and the Ping Pong card ends above the gesture bar.](/images/app-development/android-apps/android-sports-and-market/after-the-fix.webp)
+
+✅ On the left, the Tennis picture doesn't reach the top and bottom of its card, and the card's black background shows as two bands. The card is 220 dp tall and full width, so its shape is wider than some of the pictures, and with no `scaleType` set the image was scaled to fit inside the card. The thin black lines at the edges of the Football and VolleyBall cards are the same thing, smaller. 📘 `centerCrop` scales "so that both dimensions (width and height) of the image will be equal to or larger than the corresponding dimension of the view (minus padding)", then centres it: the card is always filled, and a little of the picture is cut off instead.
+
+### The last card under the gesture bar
+
+Like part 1, these apps target API 36, so Android 17 draws them edge to edge. Both `MainActivity` files import `EdgeToEdge`, `Insets`, `ViewCompat` and `WindowInsetsCompat` and never use them, the same clue part 1 had. ✅ The header photo starts at y = 0, behind the status bar. For a decorative picture that looks fine. At the other end it doesn't: scrolled to the bottom, the Ping Pong card's bottom edge was at y = 2318 px, and the gesture bar on this emulator starts at y = 2274 px.
+
+### A deprecated position, and a `static` listener
+
+The build's deprecation note points at `getAdapterPosition()`. 📘 "This method is deprecated. This method is confusing when adapters nest other adapters. If you are calling this in the context of an Adapter, you probably want to call `getBindingAdapterPosition()`." Its replacement can also say "no position": it returns `NO_POSITION` "if item has been removed from the adapter, `notifyDataSetChanged()` has been called after the last layout pass or the ViewHolder has already been recycled." Neither app ever changes its list, so I couldn't make that happen here, but `sportList.get(-1)` would throw, so the check costs nothing.
+
+📘 The listener field is `public static`. A static field belongs to the class, not to one adapter, so every `CustomAdapter` in the app would share one listener, and it keeps the last `MainActivity` reachable after that activity is destroyed. The readme explains why the ViewHolder class is `static`, and that part is right. 📘 Java's tutorial: "a static nested class cannot refer directly to instance variables or methods defined in its enclosing class". That's exactly why the listener had to be made static too: it was the only way the static ViewHolder could reach it.
+
+## The fix, tested on a local copy
+
+Four small changes to SportsApp on a scratch branch of my clone. Nothing was pushed. MarketApp has the same adapter code, so the same changes apply to `MyAdapter.java`.
+
+```diff title="CustomAdapter.java, MainActivity.java and the two layouts"
+ // CustomAdapter.java
+-    public static ItemClickListener clickListener;
++    private ItemClickListener clickListener;
+ ...
+-    public static class SportsViewHolder extends RecyclerView.ViewHolder implements View.OnClickListener {
++    public class SportsViewHolder extends RecyclerView.ViewHolder implements View.OnClickListener {
+ ...
+         public void onClick(View v) {
+-            if (clickListener != null){
+-                clickListener.onItemClick(v, getAdapterPosition());
++            int position = getBindingAdapterPosition();
++            if (clickListener != null && position != RecyclerView.NO_POSITION) {
++                clickListener.onItemClick(v, position);
+             }
+         }
+
+ // MainActivity.java, after findViewById(R.id.recyclerView)
++        ViewCompat.setOnApplyWindowInsetsListener(recyclerView, (v, insets) -> {
++            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
++            v.setPadding(0, 0, 0, bars.bottom);
++            return insets;
++        });
+
+ <!-- activity_main.xml, the RecyclerView -->
++        android:clipToPadding="false"
+
+ <!-- card_item_layout.xml, the card's ImageView -->
++            android:scaleType="centerCrop"
+```
+
+- **The listener:** an inner class, without `static`, 📘 "is associated with an instance of its enclosing class and has direct access to that object's methods and fields", so the ViewHolder reads its own adapter's listener and the field no longer needs to be static.
+- **The bottom inset:** the list gets bottom padding equal to the gesture bar's height. 📘 `clipToPadding` "Defines whether the ViewGroup will clip its children ... to its padding"; setting it to `false` lets cards scroll through the padding, so the list still reaches the bottom of the screen while the last card can stop above the bar.
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Tennis card | Black bands above and below the picture | The picture fills the card |
+| Bottom of the last card, scrolled to the end | y = 2318 px, under the gesture bar (2274 px) | y = 2252 px, above it |
+| Build | Note: uses a deprecated API | No note |
+| Rotate to landscape, tap a card | 📘 not tried | Toast "You chose: VolleyBall"; no crash; the list kept its scroll position |
+
+In landscape the 230 dp header takes more than half of the screen's height, about 393 dp, so only a strip of list is left. A smaller header in a `layout-land` folder, or a header that scrolls away with the list, would fix that; I didn't change it.
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code and build it.** ✅ Clone [SportsApp](https://github.com/vineetganti/SportsApp) and [MarketApp](https://github.com/vineetganti/MarketApp), then build as in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). Or open each in Android Studio 📘.
+2. **Install and start them.** ✅ `adb install -r app\build\outputs\apk\debug\app-debug.apk`, then start `com.example.sportsapp` or `com.example.marketapp` with the `monkey` line from part 1.
+3. **Tap and scroll.** ✅ Tap a card and watch for the toast. Scroll to the end and look at the last card and the Tennis card.
+4. **Count the recycling.** ✅ In `CustomAdapter`, add `Log.d("Recycle", "create holder")` to `onCreateViewHolder` and `Log.d("Recycle", "bind position " + position)` to `onBindViewHolder`. In `MainActivity`, repeat the list until it has 100 items. Rebuild, run `adb logcat -c`, scroll to the end, then `adb logcat -d -s Recycle:D`.
+5. **Apply the fix.** ✅ Make the four changes above, rebuild, and repeat step 3.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Black bands around a picture in a card | The image is scaled to fit inside a view of a different shape | `android:scaleType="centerCrop"` |
+| The last row sits under the gesture bar | Edge to edge is enforced when targeting 35+ on Android 15+ | Pad the list by the bottom inset, with `clipToPadding="false"` |
+| A row shows the old row's text after scrolling | `onBindViewHolder` didn't set every field; the view was recycled | Set every view in every bind |
+| "uses or overrides a deprecated API" | `getAdapterPosition()` | `getBindingAdapterPosition()` |
+| A crash with index -1 on a tap | 📘 The position is `NO_POSITION` while the list is changing | Check for `NO_POSITION` before using it |
+| Nothing happens on a tap | 📘 `setClickListener` was never called, or the listener is null | Call it once the adapter exists |
+| The list is empty | 📘 No layout manager was set | `setLayoutManager(new LinearLayoutManager(this))` |
+
+## What I learned
+
+- **A list is five small pieces, each with one job.** Once I could name them, every later list in the course was the same shape.
+- **Recycling is real and measurable.** 100 rows took 7 views, and two log lines prove it.
+- **Copy-paste happens in readmes too.** A whole paragraph described the next app. Running the app is what made it obvious.
+- **The pictures are part of the layout.** The black bands weren't a code bug; they were a scale type nobody chose.
+- **`static` fixes compile errors by making new problems.** It let a static class reach a field, and made that field shared and long-lived.
+
+## What I'd do differently
+
+- Pass the click into the adapter as a lambda, `new CustomAdapter(sportList, sport -> ...)`, and hand the `Sport` to the callback instead of a position.
+- Use `ListAdapter` with `DiffUtil` once the list can change.
+- Put the strings and the toast text in `strings.xml`, which would also have caught "You Choose".
+- Choose a `scaleType` on purpose for every `ImageView` that shows a photo.
+
+## Summary
+
+SportsApp and MarketApp are the same list in two coats of paint. A data class holds each row, `MainActivity` builds the list by hand, a `RecyclerView` with a `LinearLayoutManager` shows it, an adapter inflates and fills one card layout per row, and a listener interface carries a tap from the ViewHolder back to the activity, which shows a toast. Built again and run on an Android 17 emulator, both work as intended. A 100-row experiment showed the recycling directly: 7 views, 100 binds. The emulator also showed pictures that don't fill their cards, a last card under the gesture bar and a deprecated `getAdapterPosition()`, and the SportsApp readme turned out to describe a grid of shapes from part 4 in one section. `centerCrop`, a bottom inset, `getBindingAdapterPosition()` and a non-static listener fixed all of it on a local copy.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **RecyclerView** | A scrolling list that reuses row views | Both apps |
+| **Adapter** | Makes row views and fills them from the data | `CustomAdapter`, `MyAdapter` |
+| **ViewHolder** | Holds one row's views so they're found once | `SportsViewHolder`, `MyViewHolder` |
+| **Layout manager** | Decides where rows go | `LinearLayoutManager` |
+| **Inflate** | Turn layout XML into view objects | `onCreateViewHolder` |
+| **Bind** | Put one item's data into a recycled row | `onBindViewHolder` |
+| **Interface callback** | Pass an event to whoever implements a method | `ItemClickListener` |
+| **Toast** | A short message that disappears on its own | "You chose: Tennis" |
+| **CardView** | A frame with rounded corners and a shadow | Sports cards |
+| **`scaleType`** | How an image fits its view | The black bands |
+| **Static vs inner class** | A nested class without, or with, a link to its outer object | The listener fix |
+
+### Test yourself
+
+<details>
+<summary>100 rows, but onCreateViewHolder ran only 7 times. Where did the other 93 rows come from?</summary>
+
+From recycling. When a card scrolled off the screen, RecyclerView kept its view and handed it to the adapter's `onBindViewHolder` with a new position, so the same seven views showed all 100 rows. `onBindViewHolder` ran once per position, 100 times.
+
+</details>
+
+<details>
+<summary>Why must onBindViewHolder set every view in the row, even ones that "never change"?</summary>
+
+Because the view it fills may have shown a different row a moment ago. Anything the bind doesn't set keeps the old row's value.
+
+</details>
+
+<details>
+<summary>Why was the click listener static in the first place, and what does removing static from the ViewHolder change?</summary>
+
+The ViewHolder was a static nested class, which can't refer directly to its adapter's instance fields, so the field it needed was made static too. An inner class is tied to an instance of its adapter and can read that adapter's own listener, so the field can be a normal private field.
+
+</details>
+
+<details>
+<summary>When can getBindingAdapterPosition() return NO_POSITION, and what would the old code have done then?</summary>
+
+When the item has been removed from the adapter, when `notifyDataSetChanged()` was called after the last layout pass, or when the ViewHolder has already been recycled. The old code passed the position straight to `sportList.get(position)`, and `get(-1)` throws.
+
+</details>
+
+<details>
+<summary>The Tennis picture had black bands; after the fix it fills the card. What did centerCrop change, and what does it cost?</summary>
+
+Without a scale type, the picture was scaled to fit inside the card, and the card's black background showed where the shapes differed. `centerCrop` scales it until it covers the card in both directions and centres it, so the card is always full, at the cost of cutting off a little of the picture's edges.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copies: [vineetganti/SportsApp](https://github.com/vineetganti/SportsApp) (with its readme) and [vineetganti/MarketApp](https://github.com/vineetganti/MarketApp) (no readme).
+- **Android:** [Create dynamic lists with RecyclerView](https://developer.android.com/develop/ui/views/layout/recyclerview), [`RecyclerView.ViewHolder`](https://developer.android.com/reference/androidx/recyclerview/widget/RecyclerView.ViewHolder), [`LinearLayoutManager`](https://developer.android.com/reference/androidx/recyclerview/widget/LinearLayoutManager), [`CardView`](https://developer.android.com/reference/androidx/cardview/widget/CardView), [`Toast`](https://developer.android.com/reference/android/widget/Toast), [`ImageView.ScaleType`](https://developer.android.com/reference/android/widget/ImageView.ScaleType), [`clipToPadding`](https://developer.android.com/reference/android/view/ViewGroup#attr_android:clipToPadding), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge)
+- **Java:** [Nested classes](https://docs.oracle.com/javase/tutorial/java/javaOO/nested.html)

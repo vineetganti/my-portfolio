@@ -1,0 +1,379 @@
+---
+title: "Lottery numbers: two screens, two kinds of intent, and a draw that repeats itself"
+description: "Part 2 of Android, one app at a time. A two-screen Kotlin app that takes your name, draws six numbers and shares them, built again and run on an Android 17 emulator. Explicit and implicit intents, extras, Kotlin ranges, and what the emulator showed: 0 is in the draw, about a third of draws repeat a number, rotating redraws, and Share opens a picker that can become a default."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 2
+tags: ["Android", "Kotlin", "Intents", "Sharesheet", "Saved instance state"]
+---
+
+The second app adds a second screen. You type your name and tap a button; the next screen draws six lottery numbers and has a Share button that hands them to another app. It is two Kotlin files (46 and 79 lines) and two layouts, and it brings in the idea most of Android is built on: the **Intent**, a message that asks for something to happen. One intent in this app names the exact screen to open. The other names a job, "send this text", and lets Android find the apps that can do it.
+
+I started learning Android on Udemy, and I built this app while following **Abbass Masri's Android course (Master Coding)** there. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/LotteryNumGenerator](https://github.com/vineetganti/LotteryNumGenerator), and its readme is the learning guide I wrote for it. This post keeps that guide's order. I built the app again and ran it on an emulator first, and the run disagreed with the readme in four places: the range of the numbers, the method that reads the name, what Share opens, and who receives the share.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** `MainActivity` starts `SecondActivity` with an **explicit** intent carrying the name. `SecondActivity` draws six numbers and shares them with an **implicit** `ACTION_SEND` intent of type `text/plain`.
+- **Bug 1, the draw:** the code picks six times from `0..42`, which includes 0 and both ends. ✅ In 41 draws on the emulator, **15 repeated a number** and **6 contained a 0**. The readme says 1 to 42.
+- **Bug 2, rotation:** ✅ turning the phone ran `onCreate()` again and drew new numbers, twice in a row.
+- **Share:** ✅ without a chooser, Android 17 showed a "Share" list with **Just once** and **Always** buttons, so one tap on Always makes an app the default. The readme's own warning held: ✅ without `setType()` the tap crashed with `ActivityNotFoundException`.
+- **The fix,** tested on a local copy: `(1..42).shuffled().take(6)`, the draw saved in `onSaveInstanceState`, `getStringExtra` instead of a deprecated `Bundle.get`, and `Intent.createChooser`. ✅ 0 repeats in 40 draws, the same numbers after rotating, and the system share sheet with a preview of the text.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. **Lottery numbers** (this post): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb` and read the screen with `uiautomator dump`, so the numbers below are the ones the app showed.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The fixes were made and tested on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: a name in, six numbers out
+
+![Two screenshots of the app. Left: the welcome screen, with the title Welcome to Lottery Generator, an illustration of lottery tickets and balls, a field that says Enter Your Name and a button Generate Random Lottery Numbers. Right: the second screen, titled Your Lottery Numbers, with a prize-wheel illustration, the numbers 8 4 38 17 32 27 and a button Share My Lottery Numbers.](/images/app-development/android-apps/android-lottery/two-screens.webp)
+
+The readme pictures the app as two offices in a small town, and it fits the code well.
+
+<Callout type="analogy" title="Two offices and a post office">
+
+`MainActivity` is the front desk: it takes your name and sends you to the next office with a note clipped to your file. `SecondActivity` is the records counter: it reads the note, prints a ticket, and if you want, takes the ticket to the town post office, which is Android itself. The post office doesn't care which office sent the letter. It needs an address, which is the **action**, and the right size of stamp, which is the **MIME type**, and then any carrier in town that accepts that kind of letter can deliver it.
+
+</Callout>
+
+This is the second screen, the one with all the logic. The imports and the insets code are left out:
+
+```kotlin title="app/src/main/java/com/vineetganti/lotterynumgenerator/SecondActivity.kt"
+override fun onCreate(savedInstanceState: Bundle?) {
+    ...
+    // Generating 6 random numbers and storing it in a string
+    val randomNumbers = generateRandomNumbers(6)
+    textGeneratedNumbers.text = randomNumbers
+
+    var username = receiveUserName()
+    shareButton.setOnClickListener {
+        shareResult(username, randomNumbers)
+    }
+}
+
+fun generateRandomNumbers(count: Int): String {
+    var randomNumbers = List(count) {
+        (0..42).random()
+    }
+    return randomNumbers.joinToString(" ")
+}
+
+fun receiveUserName(): String {
+    var bundle: Bundle? = intent.extras
+    var username = bundle?.get("username")   // line 63
+    return username.toString()
+}
+
+fun shareResult(username: String, generatedNums: String) {
+    var i = Intent(Intent.ACTION_SEND)
+    i.setType("text/plain")
+    i.putExtra(Intent.EXTRA_SUBJECT, "$username generates these numbers")
+    i.putExtra(Intent.EXTRA_TEXT, "The lottery Numbers are: $generatedNums")
+    startActivity(i)
+}
+```
+
+![The app's two intents. MainActivity starts SecondActivity with an explicit Intent that names the class and carries one extra, username. SecondActivity draws six numbers and, when Share is tapped, sends an implicit Intent: action SEND with type text/plain. Android looks for apps whose filters accept that action and type, and the user picks one, such as Gmail, Messages or Quick Share. Without setType there is no type, no app matches, and startActivity throws ActivityNotFoundException, which closed the app on the emulator.](/images/app-development/android-apps/android-lottery/two-intents.svg)
+
+## Setup
+
+The commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line) with a different repo and package name: clone, write `sdk.dir` into `local.properties`, run `.\gradlew.bat assembleDebug`, then `adb install -r`. The build printed one warning, and it matters later:
+
+```text title="The Gradle output, first build of this project (✅)" output
+w: file:///.../SecondActivity.kt:63:32 'fun get(p0: String!): Any?' is deprecated. Deprecated in Java.
+BUILD SUCCESSFUL in 30s
+```
+
+## The ideas, shown on this app
+
+### An explicit intent names the screen
+
+```kotlin title="MainActivity.kt, the Generate button"
+generateButton.setOnClickListener {
+    var name: String = editText.text.toString()
+    var i = Intent(this, SecondActivity::class.java)
+    i.putExtra("username", name)
+    startActivity(i)
+}
+```
+
+`Intent(this, SecondActivity::class.java)` names the class to open. 📘 Android's intents guide puts it this way: "Explicit intents specify which component of which application will satisfy the intent, by specifying a full `ComponentName`." Nothing else on the phone can answer an explicit intent, which is what you want for moving between your own screens. Each tap opens a new `SecondActivity` on top of `MainActivity`, and Back closes it again.
+
+### Extras: a note clipped to the intent
+
+`putExtra("username", name)` adds a key and a value to the intent, and the new screen reads them from `intent.extras`, a `Bundle`. The keys are plain strings, so a typo on one side compiles fine and returns nothing at run time.
+
+The readme says the value is read with `getString`. The code actually calls `bundle?.get("username")`, and that's the line the build warned about. 📘 `BaseBundle.get` "was deprecated in API level 33. Use the type-safe specific APIs depending on the type of the item to be retrieved, eg. `getString(String)`." It returns `Any?`, so the code then needs `toString()`. 📘 Kotlin's `Any?.toString()` "can be called with a null receiver, in which case it returns the string "null"", so a missing extra would show up as the word "null" in the share, not as a crash. In this app the extra is always there, because `MainActivity` always adds it.
+
+### Six random numbers, and what `0..42` means
+
+`List(count) { ... }` runs the lambda `count` times and collects the results, and `joinToString(" ")` turns the list into one string for the screen. The range does the picking: 📘 Kotlin's `..` operator creates a range with an inclusive upper bound: "This includes both the start and end values." And `IntRange.random()` "Returns a random element from this range." So each of the six picks is any of the 43 numbers from 0 to 42, chosen without looking at the others. Bug 1 follows from that.
+
+The readme's example output for `joinToString`, `[10, 8, 3, 44, 13]`, has five numbers and a 44, which this code can't produce. A real draw from the emulator was `8 4 38 17 32 27`.
+
+### An implicit intent names the job
+
+`Intent(Intent.ACTION_SEND)` doesn't name an app. 📘 "Implicit intents do not name a specific component, but instead declare a general action to perform, which allows a component from another app to handle it." Android compares the intent with the **intent filters** that installed apps declare, and `setType("text/plain")` is half of that match. `EXTRA_SUBJECT` and `EXTRA_TEXT` are standard keys that apps receiving a share know to read.
+
+The readme says the share sends "an email … to any mail app". ✅ The list on the emulator was wider than mail: Quick Share, Bluetooth, Gmail, Chrome, Drive, Messages, Android Accessibility Suite's "Read aloud" and a "Save" target. `text/plain` means "some text", and any app that accepts text can take it.
+
+### Edge to edge, handled this time
+
+Part 1's title sat under the status bar because the insets listener was missing. This app has one in both activities: `enableEdgeToEdge()` and then a `ViewCompat.setOnApplyWindowInsetsListener` that pads the root view by the system bars. ✅ The title's top edge is at y = 180 px: the 136 px top inset on this emulator plus the 16 dp margin, which is 44 px at 2.75 px per dp.
+
+## What the emulator showed
+
+### Bug 1: 0 to 42, with repeats
+
+The readme's summary says the numbers run from 1 to 42. Its own section on random numbers says `(0..42).random()` "picks from 0 to 42, inclusive", and lists duplicates as a known pitfall. To see how often both show up, I drew 41 sets on the emulator: type a name, tap Generate, read the numbers, press Back, repeat.
+
+```text title="41 draws, read from the screen with uiautomator (✅)" output
+draws: 41
+draws with a repeated number: 15   (for example 38 21 38 34 36 26, and 4 35 35 6 6 27)
+draws containing 0: 6              (for example 22 38 0 1 0 20)
+```
+
+![Two ways to draw six numbers. Before: List(6) filled with (0..42).random() picks six times from 43 values, 0 to 42, and each pick can repeat an earlier one, as in the emulator draw 38 21 38 34 36 26. The chance of at least one repeat is about 30.6 percent; on the emulator 15 of 41 draws had a repeat and 6 contained a 0. After: (1..42).shuffled().take(6).sorted() shuffles the 42 numbers and keeps the first six, so a repeat is impossible; the emulator showed 8 10 17 29 30 40, and 0 of 40 draws had a repeat or a 0.](/images/app-development/android-apps/android-lottery/draw-odds.svg)
+
+**Why so often:** six independent picks from 43 values repeat more than you'd guess. The chance that all six differ is 43·42·41·40·39·38 / 43⁶, about 69.4%, so about **30.6%** of draws contain a repeat. The chance that a draw contains a 0 is 1 − (42/43)⁶, about 13%. The emulator's 15 of 41 (37%) and 6 of 41 (15%) are close to those, given only 41 draws.
+
+**Lesson:** "six random numbers" and "six different random numbers" are different programs. A lottery wants the second.
+
+### Bug 2: rotating draws again
+
+The readme's advanced ideas include keeping the draw through a rotation with a `ViewModel`, which hints at the problem. ✅ I turned the emulator to landscape and back with `adb shell settings put system user_rotation 1` and then `0`, with `accelerometer_rotation` set to 0.
+
+```text title="The numbers on screen, read after each turn (✅)" output
+portrait:            38 21 38 34 36 26
+after landscape:     31 32 32 27 19 22
+back to portrait:    22 30 42 13 19 18
+```
+
+![Two screenshots of the second screen, both in portrait. Left, before rotating: 38 21 38 34 36 26. Right, after turning to landscape and back: 22 30 42 13 19 18.](/images/app-development/android-apps/android-lottery/rotation-redraws.webp)
+
+**Why:** 📘 "By default, a configuration change forces the system to destroy and recreate the Activity, including the UI and any objects derived from the Activity." The new `SecondActivity` runs `onCreate()` from the top, and `onCreate()` calls `generateRandomNumbers(6)`. Share would then send the new numbers, not the ones you saw first. Part 1 lost a result the same way, and part 1's result could at least be computed again from the input. A random draw can't.
+
+### Share: a list you can make permanent
+
+The readme says Share makes Android show "a chooser". ✅ What Android 17 showed was a list titled "Share" with two buttons at the bottom, **Just once** and **Always**.
+
+![Two share screens. Left, before the fix: a list titled Share with Quick Share, Bluetooth and Gmail, and the buttons Just once and Always at the bottom. Right, after the fix: the system share sheet titled Sharing text, with a preview that reads The lottery Numbers are: 8 10 17 29 30 40, and a row of app icons: Quick Share, Messages, Gmail, Chrome and Drive.](/images/app-development/android-apps/android-lottery/resolver-vs-sharesheet.webp)
+
+That's the difference between letting Android resolve the intent and asking for a chooser. 📘 The intents guide: "When there is more than one app that responds to your implicit intent, the user can select which app to use and make that app the default choice for the action." For a share, where you might want a different app each time, it recommends the chooser, which "asks the user to select which app to use for the action (the user cannot select a default app for the action)." And 📘 the sharing guide: "To display the Android Sharesheet, call `Intent.createChooser()`, passing it your `Intent` object." With the original code, one tap on Always would send every later share straight to that app.
+
+I couldn't check the mail part of the readme's walkthrough, "Gmail opens with subject + body pre-filled". ✅ I picked Gmail in the list; it opened and closed within about a second, and its log said the account was null. This emulator has no Google account signed in. The text itself did arrive at the share screen: after the fix, the share sheet's preview showed "The lottery Numbers are: 8 10 17 29 30 40". The subject line, `EXTRA_SUBJECT`, is 📘.
+
+### The readme's `setType()` warning, confirmed
+
+Among its pitfalls, the readme says skipping `setType()` "produces exactly the 'No activity found to handle intent' crash seen while building this app". ✅ I commented out the line on a scratch branch, rebuilt, and tapped Share:
+
+```text title="adb logcat -d -s AndroidRuntime:E, without setType() (✅)" output
+E AndroidRuntime: FATAL EXCEPTION: main
+E AndroidRuntime: android.content.ActivityNotFoundException: No Activity found to handle Intent { act=android.intent.action.SEND xflg=0x4 clip={null {T(41)}} (has extras) }
+```
+
+**Why:** 📘 the intents guide's data test says "An intent that contains neither a URI nor a MIME type passes the test only if the filter does not specify any URIs or MIME types." Apps that accept shares declare the types they take, so an intent with no type matches none of them. The guide's advice for the case where nothing matches is: "If no other apps can handle it, your app can catch the `ActivityNotFoundException` that occurs."
+
+### An empty name
+
+📘 From the code, not run: an empty field gives an empty string, not null, so `putExtra` stores `""` and the subject becomes " generates these numbers", with a leading space. The readme's first suggested improvement, checking the field before moving on, covers it.
+
+## The fix, tested on a local copy
+
+All four changes are in `SecondActivity.kt`, on a scratch branch of my clone. Nothing was pushed.
+
+```diff title="SecondActivity.kt"
+     lateinit var shareButton: Button
++    private var randomNumbers = ""
+
+     override fun onCreate(savedInstanceState: Bundle?) {
+         ...
+-        val randomNumbers = generateRandomNumbers(6)
++        // Reuse the draw after a rotation; draw only when the screen is new
++        randomNumbers = savedInstanceState?.getString(KEY_NUMBERS) ?: generateRandomNumbers(6)
+         textGeneratedNumbers.text = randomNumbers
+         ...
+     }
+
++    override fun onSaveInstanceState(outState: Bundle) {
++        super.onSaveInstanceState(outState)
++        outState.putString(KEY_NUMBERS, randomNumbers)
++    }
++
+     fun generateRandomNumbers(count: Int): String {
+-        var randomNumbers = List(count) {
+-            (0..42).random()
+-        }
+-        return randomNumbers.joinToString(" ")
++        // Six different numbers from 1 to 42, smallest first
++        return (1..42).shuffled().take(count).sorted().joinToString(" ")
+     }
+
+     fun receiveUserName(): String {
+-        var bundle: Bundle? = intent.extras
+-        var username = bundle?.get("username")
+-        return username.toString()
++        return intent.getStringExtra("username").orEmpty()
+     }
+
+     fun shareResult(username: String, generatedNums: String) {
+         ...
+-        startActivity(i)
++        startActivity(Intent.createChooser(i, null))
+     }
++
++    companion object {
++        private const val KEY_NUMBERS = "numbers"
++    }
+```
+
+- **The draw:** 📘 `shuffled()` "Returns a new list with the elements of this collection randomly shuffled." Shuffling moves the 42 numbers around without copying any, so the first six are always different. `sorted()` is only for reading.
+- **Rotation:** `onSaveInstanceState` puts the draw into a `Bundle` before the old activity goes, and the new `onCreate` gets the same `Bundle` back as `savedInstanceState`. On a fresh screen it is null, so the `?:` draws new numbers.
+- **The name:** `getStringExtra` is a typed getter, so there is no deprecated `get` and no `toString()`. `orEmpty()` turns a missing name into `""` instead of "null".
+- **Share:** `Intent.createChooser(i, null)` wraps the intent so Android shows its share sheet every time.
+
+![The fixed app turned to landscape: Your Lottery Numbers, 8 10 17 29 30 40, the same draw as in portrait, and the Share button below.](/images/app-development/android-apps/android-lottery/after-the-fix.webp)
+
+![What rotation does to the draw. Before the fix: rotating destroys SecondActivity and creates a new one, whose onCreate calls generateRandomNumbers(6) again, so the numbers change; on the emulator 38 21 38 34 36 26 became 31 32 32 27 19 22 and then 22 30 42 13 19 18. After the fix: the old activity's onSaveInstanceState puts the numbers in a Bundle under the key numbers, and the new onCreate reads them back instead of drawing again, so 8 10 17 29 30 40 stayed the same in landscape and back.](/images/app-development/android-apps/android-lottery/saved-state.svg)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| 40 or 41 draws | 15 of 41 with a repeat, 6 with a 0 | 0 of 40 with a repeat or a 0; lowest 1, highest 42, all in order |
+| Rotate to landscape and back | New numbers each time | `8 10 17 29 30 40` all three times |
+| Tap Share | "Share" list with Just once and Always | Share sheet, "Sharing text", with the text as a preview |
+| Build warnings | `Bundle.get` is deprecated | None |
+
+Why a saved-state `Bundle` and not the `ViewModel` the readme suggests? 📘 Android's guide to saving UI state has a table of the options: both survive a configuration change, but only saved state survives "system-initiated process death", when Android stops a background app to free memory. Saved state is limited to "primitive types and small objects such as `String`", and six numbers in a string are exactly that. A `ViewModel` is the better home for bigger state, and [part 6](/blog/android-contacts-manager) uses one.
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code and build it.** ✅ `git clone https://github.com/vineetganti/LotteryNumGenerator.git`, then build as in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). Or open it in Android Studio 📘.
+2. **Install and start it.** ✅ `adb install -r app\build\outputs\apk\debug\app-debug.apk`, then `adb shell monkey -p com.vineetganti.lotterynumgenerator -c android.intent.category.LAUNCHER 1`.
+3. **Draw a lot.** ✅ Type a name, tap Generate, note the numbers, press Back, and repeat. Within ten draws you'll probably see a repeat; a 0 takes a little longer.
+4. **Rotate.** ✅ Use the emulator's rotate button, or `adb shell settings put system accelerometer_rotation 0` then `adb shell settings put system user_rotation 1`. The numbers change. Set `user_rotation` back to `0`.
+5. **Share.** ✅ Tap Share and look for Just once and Always at the bottom.
+6. **Break it on purpose.** ✅ Comment out `i.setType("text/plain")`, rebuild, run `adb logcat -c`, tap Share, then `adb logcat -d -s AndroidRuntime:E`.
+7. **Apply the fix.** ✅ Make the four changes above, rebuild, and repeat steps 3 to 5.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| A draw contains the same number twice | Six independent picks; about 30.6% of draws repeat | `(1..42).shuffled().take(6)` |
+| A 0 in the draw | `0..42` includes both ends | Start the range at 1 |
+| New numbers after rotating | The activity is recreated and `onCreate()` draws again | Save the draw in `onSaveInstanceState` |
+| `ActivityNotFoundException` on Share | No `setType()`, so no app's filter matches | Set the MIME type, and catch the exception |
+| Share always goes to one app | Someone tapped Always in the resolver list | `Intent.createChooser` |
+| A deprecation warning on `get` | `BaseBundle.get` is deprecated since API 33 | `getStringExtra`, or `getString` on the `Bundle` |
+| The share says "null generates these numbers" | 📘 A typo in the key on one side, so the extra is missing and `toString()` gives "null" | One constant for the key, and `getStringExtra(...).orEmpty()` |
+
+## What I learned
+
+- **Read the range, not the comment.** The readme's summary said 1 to 42 and the code said `0..42`. The code wins every time.
+- **Random is lumpier than it feels.** A repeat in about one draw in three surprised me until I did the arithmetic.
+- **Anything computed in `onCreate()` is computed again on rotation.** For a conversion that's harmless; for a random draw it changes the answer.
+- **"A chooser" has a precise meaning.** Without `createChooser`, the list can be turned into a permanent default with one tap.
+- **Compiler warnings are worth reading.** The only warning in the build pointed at the line where the readme and the code disagreed.
+
+## What I'd do differently
+
+- Draw without replacement from the start, and write a unit test that checks six different numbers between 1 and 42.
+- Keep the key, `"username"`, in one constant both activities use.
+- Check the name field before leaving the first screen.
+- Catch `ActivityNotFoundException` around the share, as the intents guide suggests, instead of trusting that some app will accept text.
+
+## Summary
+
+The Lottery app has two activities joined by two kinds of intent. An explicit intent names `SecondActivity` and carries the user's name as an extra; an implicit `ACTION_SEND` intent of type `text/plain` asks Android for any app that accepts text. Built again and run on an Android 17 emulator, it showed that the draw picks six times from 0 to 42, so 15 of 41 draws repeated a number and 6 contained a 0; that rotating redraws, because `onCreate()` runs again; that sharing without `createChooser` shows a list with Just once and Always; and that removing `setType()` crashes with `ActivityNotFoundException`, as the readme warned. On a local copy, `(1..42).shuffled().take(6)`, saving the draw in `onSaveInstanceState`, `getStringExtra` and `Intent.createChooser` fixed all four, with no repeats in 40 draws and the same numbers after rotating.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **Intent** | A message asking Android to start something | Both buttons |
+| **Explicit intent** | Names the class to open | Generate opens `SecondActivity` |
+| **Implicit intent** | Names an action and a type; Android finds the apps | Share |
+| **Extra** | A key and value carried by an intent | `"username"` |
+| **`Bundle`** | A map of keys and values that Android can save and pass around | `intent.extras`, `savedInstanceState` |
+| **Intent filter** | What an app declares it can handle | Why `text/plain` matters |
+| **MIME type** | The kind of data, like `text/plain` | `setType()` |
+| **Resolver vs chooser** | The list that can become a default vs the share sheet that can't | Share, before and after |
+| **Closed range** | `a..b` includes both ends | `0..42` |
+| **Sampling without replacement** | Each number can be picked once | `shuffled().take(6)` |
+| **`onSaveInstanceState`** | Puts small values in a `Bundle` before the activity is destroyed | The rotation fix |
+
+### Test yourself
+
+<details>
+<summary>Why can't another app answer the Generate button's intent, while any app can answer Share's?</summary>
+
+The Generate intent is explicit: it names `SecondActivity` as a class, so only that component can receive it. The Share intent is implicit: it names an action, `ACTION_SEND`, and a type, `text/plain`, and Android matches them against the intent filters of every installed app.
+
+</details>
+
+<details>
+<summary>The code picks six numbers from 43. Roughly how often does a draw repeat a number, and what did the emulator show?</summary>
+
+The chance that all six differ is 43·42·41·40·39·38 / 43⁶, about 69.4%, so about 30.6% of draws repeat a number. On the emulator 15 of 41 draws did, which is close for so few draws.
+
+</details>
+
+<details>
+<summary>After the fix, why does a fresh screen still get new numbers but a rotated one doesn't?</summary>
+
+On a fresh screen `savedInstanceState` is null, so `savedInstanceState?.getString(KEY_NUMBERS)` is null too and the `?:` calls `generateRandomNumbers(6)`. On rotation, the old activity's `onSaveInstanceState` put the numbers in the Bundle, and the new activity reads them back.
+
+</details>
+
+<details>
+<summary>Without setType("text/plain"), why does no app match, even though many apps accept shares?</summary>
+
+Apps that accept shares declare the MIME types they take in their intent filters. An intent with no URI and no MIME type passes the data test only for filters that specify neither, and share targets always specify a type. So nothing matches and `startActivity` throws `ActivityNotFoundException`.
+
+</details>
+
+<details>
+<summary>What does Intent.createChooser change for the user?</summary>
+
+It shows the system share sheet every time. Without it, Android shows a list where the user can tap Always and make one app the default for every later share. The chooser has no such option, so the user picks each time.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/LotteryNumGenerator](https://github.com/vineetganti/LotteryNumGenerator).
+- **Android:** [Intents and intent filters](https://developer.android.com/guide/components/intents-filters), [sending simple data to other apps](https://developer.android.com/training/sharing/send), [`BaseBundle.get`](https://developer.android.com/reference/android/os/BaseBundle#get(java.lang.String)), [`Intent.getStringExtra`](https://developer.android.com/reference/android/content/Intent#getStringExtra(java.lang.String)), [configuration changes](https://developer.android.com/guide/topics/resources/runtime-changes), [saving UI state](https://developer.android.com/topic/libraries/architecture/saving-states)
+- **Kotlin:** [ranges](https://kotlinlang.org/docs/ranges.html), [`IntRange.random`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.ranges/random.html), [`shuffled`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/shuffled.html), [`Any?.toString`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/to-string.html)

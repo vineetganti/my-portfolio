@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getPostsBySeries, getSeriesSlugs } from "@/lib/blog";
-import { getSeriesInfo } from "@/lib/sections";
+import { getSeriesInfo, seriesCountLabel } from "@/lib/sections";
 
 /** Cards for each reading list ("series"), shown on the blog index. */
 export default function SeriesStrip({ section }: { section?: string }) {
@@ -26,7 +26,7 @@ export default function SeriesStrip({ section }: { section?: string }) {
             className="block rounded-2xl border border-border bg-card p-5 transition-colors hover:border-accent"
           >
             <p className="text-sm font-semibold text-ink-muted mb-1">
-              {posts.length} {posts.length === 1 ? "post" : "posts"}
+              {seriesCountLabel(info, posts.length)}
             </p>
             <h3 className="font-heading font-extrabold text-xl tracking-tight text-ink mb-1">
               {info.title}

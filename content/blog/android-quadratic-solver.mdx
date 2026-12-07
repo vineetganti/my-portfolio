@@ -1,0 +1,502 @@
+---
+title: "Quadratic solver: two-way data binding, a root that rounds to zero, and a keyboard over the Solve button"
+description: "Part 5 of Android, one app at a time. A Java app that solves ax² + bx + c = 0 with data binding: the boxes write into an object as you type, and the Solve button calls a method on it. Built again and run on an Android 17 emulator, it gave 0.0 for 4, 4, 1 instead of -0.5, NaN or a crash for a = 0, and No real roots for b = 50000. The keyboard covered the form, and rotating the phone emptied the boxes."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 5
+tags: ["Android", "Java", "Data binding", "BaseObservable", "Edge-to-edge"]
+---
+
+This app solves quadratic equations, ax² + bx + c = 0. You type a, b and c into three boxes on a chalkboard background, tap Solve!, and the roots appear under the button. The new idea is **data binding**: instead of finding each view with `findViewById` and copying text in and out by hand, the layout itself is tied to a Java object. Typing in a box changes the object, and the button calls a method on it.
+
+I started learning Android on Udemy, and I built this app while following **Abbass Masri's Android course (Master Coding)** there. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/QuadraticEquationSolver](https://github.com/vineetganti/QuadraticEquationSolver), and its readme is a learning journal I wrote as I went. The binding works as the readme describes. The arithmetic around it doesn't always, and running the app found five problems the readme doesn't mention.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** three `EditText`s are bound two-way to a `MyEquation` object with `@={myequation.a}`. The Solve! button is bound to `myequation::solveEquation`, which parses the text as `int`s, works out the discriminant and writes the answer straight into the result `TextView`.
+- **Bug 1, whole-number math:** ✅ 4, 4, 1 gave **x1 = x2 = 0.0**, not −0.5, because `-b / (2 * a)` is an `int` division. ✅ 1, 50000, 100 gave **No real roots**, because `b * b` overflows an `int`.
+- **Bug 2, a = 0:** ✅ 0, 2, 1 gave **x1 = NaN, x2 = -Infinity**, and 0, 0, 0 closed the app with `ArithmeticException: divide by zero`.
+- **Bug 3, input:** ✅ an empty box, a box typed in and then cleared, and "1.5" all closed the app with `NumberFormatException`.
+- **Bug 4, the keyboard:** ✅ with the a box focused, the keyboard covered most of the b box and all of the c box and the button. The app is drawn edge to edge and doesn't make room for the keyboard.
+- **Bug 5, rotation:** ✅ after solving 1, −3, 2 and turning the phone, all three boxes were empty, and Solve! closed the app.
+- **Two readme corrections:** `DataBindingUtil.setContentView` doesn't *replace* `setContentView` here, because both are called. And the setters never call `notifyPropertyChanged`, which the readme names as the mechanism behind the binding.
+- **The fix,** tested on a local copy: read `double`s with a message instead of a crash, refuse a = 0, make the result a bound property, use a signed decimal keyboard, put the form in a `ScrollView` padded for the keyboard, and save the boxes across rotation. ✅ −0.5, "a = 0: not a quadratic", −0.002 and −49999.998, the whole form above the keyboard, the same values after rotating, and 0 crash lines.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. **Quadratic solver** (this post): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi (2.75 px per dp). Claude Code drove the emulator with `adb`, typed into the boxes with `adb shell input text`, and read the screen with `uiautomator dump`, which reports each view's text and its bounds in pixels.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The fixes and experiments were made on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: type a, b and c, get the roots
+
+![Two screenshots of the app on a chalkboard background covered in hand-drawn formulas. Left: the empty form, with three boxes labelled Enter a, Enter b and Enter c low on the screen and a purple Solve! button under them. Right: after typing 1, -3 and 2 and tapping Solve!, the answer x1 = 2.0 and x2 = 1.0 appears in large text, its first line touching the bottom of the button.](/images/app-development/android-apps/android-quadratic-solver/start-and-solved.webp)
+
+The math is the one from school. The discriminant D = b² − 4ac decides the answer: two roots, (−b ± √D) / 2a, when D is positive; one repeated root, −b / 2a, when D is zero; and no real roots when D is negative. The readme sets this out in a table, and the table is right. The trouble is in how the code does that arithmetic in Java, and in what happens around the form.
+
+<Callout type="analogy" title="A form with carbon paper">
+
+Two-way binding is a form with carbon paper underneath. Whatever you write on the top sheet (the boxes on screen) also lands on the copy (the `MyEquation` object), and the clerk who works out the answer (`solveEquation`) only ever reads the copy. Turning the phone hands the clerk a fresh, blank copy, and in this app the blank copy is pressed back onto the top sheet, wiping out what you wrote.
+
+</Callout>
+
+## Setup
+
+The commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). ✅ The build finished with `BUILD SUCCESSFUL` and no warnings. As in part 4, every bug below is one the compiler accepts.
+
+## The ideas, shown on this app
+
+### Turning data binding on
+
+Data binding is switched on per module, in `app/build.gradle.kts`:
+
+```kotlin title="app/build.gradle.kts"
+buildFeatures {
+    dataBinding = true;
+}
+```
+
+Then a layout opts in by wrapping everything in a `<layout>` element, with a `<data>` block that names the objects the layout can use:
+
+```xml title="activity_main.xml, the top"
+<layout ...>
+    <data>
+        <variable
+            name="myequation"
+            type="com.example.quadraticequationsolver.MyEquation" />
+    </data>
+
+    <androidx.constraintlayout.widget.ConstraintLayout ...>
+```
+
+From that, the build generates a class for the layout, `ActivityMainBinding`, with a field for every view that has an id and a setter for every variable, `setMyequation()`. 📘 It also generates the implementation, `ActivityMainBindingImpl`, which is where the binding's work is actually done. Reading that generated file is the quickest way to see what the XML turns into.
+
+### Two-way binding into a `BaseObservable`
+
+Each box ties its text to one field of the object:
+
+```xml title="activity_main.xml, the first box"
+<EditText
+    android:text="@={myequation.a}"
+    android:id="@+id/edit1"
+    android:hint="Enter a"
+    ... />
+```
+
+📘 The two-way guide says: "The `@={}` notation, which importantly includes the "=" sign, receives data changes to the property and listen to user updates at the same time." The generated code shows both directions. 📘 When the text in `edit1` changes, `ActivityMainBindingImpl` reads it with `TextViewBindingAdapter.getTextString(edit1)` and calls `myequation.setA(...)`. When the binding runs, it calls `TextViewBindingAdapter.setText(this.edit1, myequationA)`, writing the object's value into the box. Bug 5 comes from that second direction.
+
+`MyEquation` keeps `a`, `b` and `c` as `String`s, which the readme explains: a box always gives text, so `String` fields make the binding simple, and the numbers are parsed only when it's time to solve. The class extends `BaseObservable`. 📘 "To make development easier, the Data Binding Library provides the BaseObservable class, which implements the listener registration mechanism." The getters are marked `@Bindable`, and 📘 "The `Bindable` annotation generates an entry in the `BR` class file during compilation."
+
+**Correction: the setters don't notify anyone.** The readme says `@Bindable` produces `BR.a`, "which can be passed to `notifyPropertyChanged(BR.a)` to signal a change. This is the mechanism that makes the two-way binding reactive." 📘 The observability guide gives the pattern: "assign a Bindable annotation to the getter and call the notifyPropertyChanged() method in the setter". These setters only store the value:
+
+```java title="MyEquation.java"
+@Bindable
+public String getA() {
+    return a;
+}
+
+public void setA(String a) {
+    this.a = a;
+}
+```
+
+So the box-to-object direction works, through the generated text listener, and needs no notification. The object-to-box direction only happens when the whole object is bound, with `setMyequation()`. Nothing in this app changes `a` in code, so the missing call doesn't matter until rotation.
+
+![How data binding connects the screen to MyEquation. The three EditTexts use two-way binding: typing calls setA, setB and setC, and when the binding runs it writes getA, getB and getC back into the boxes. The Solve button calls solveEquation through a method reference. Before the fix, solveEquation wrote the answer with binding.textView.setText, so the model held a reference to the screen's views. After the fix, solveEquation calls setResult, which calls notifyPropertyChanged(BR.result), and the TextView, bound with @{myequation.result}, redraws itself.](/images/app-development/android-apps/android-quadratic-solver/binding.svg)
+
+### The button calls a method on the object
+
+```xml title="activity_main.xml, the button"
+<Button
+    android:onClick="@{myequation::solveEquation}"
+    android:text="Solve!"
+    ... />
+```
+
+`::` is a method reference: tapping the button calls `solveEquation(View)` on the bound object, with no `setOnClickListener` in Java. As the readme says, the method has to take a `View`, like any `onClick` handler.
+
+### The answer goes straight into a view
+
+The result `TextView` has no binding expression. `MyEquation` keeps a reference to the whole `ActivityMainBinding`, passed in through its constructor, and writes the answer with `binding.textView.setText(...)`. It works, but the object that holds the data now also holds the screen's views. The fix turns the answer into a bound property instead.
+
+### `setContentView`, twice
+
+```java title="MainActivity.java, onCreate"
+super.onCreate(savedInstanceState);
+setContentView(R.layout.activity_main);
+
+mainBinding = DataBindingUtil.setContentView(this, R.layout.activity_main);
+MyEquation equation = new MyEquation(mainBinding);
+mainBinding.setMyequation(equation);
+```
+
+**Correction:** the readme says `DataBindingUtil.setContentView` "replaces the standard `setContentView()` call". 📘 It does replace the *content*: it will "Set the Activity's content view to the given layout and return the associated binding". But the code calls both, so the layout is inflated twice and the first copy is thrown away. [Part 6](/blog/android-contacts-manager) has the same double call. Nothing breaks; it's wasted work.
+
+## What the emulator showed
+
+The ordinary cases worked. ✅ 1, −3, 2 gave "x1 = 2.0" and "x2 = 1.0"; 1, 0, 1 gave "No real roots"; 1, 2, 1 gave "x1 = x2 = -1.0".
+
+### Bug 1: whole-number math, twice
+
+```java title="MyEquation.java, solveEquation"
+int a = Integer.parseInt(getA());          // line 51
+int b = Integer.parseInt(getB());
+int c = Integer.parseInt(getC());
+
+double discriminant = b*b - 4*a*c;
+
+double x1, x2;
+if (discriminant > 0){
+    x1 = (-b + Math.sqrt(discriminant))/(2*a);
+    x2 = (-b - Math.sqrt(discriminant))/(2*a);
+    binding.textView.setText("x1 = " + x1 + "\nx2 = " + x2);
+}
+else if(discriminant < 0){
+    binding.textView.setText("No real roots");
+}
+else{
+    x1 = -b/(2*a);                          // line 67
+    binding.textView.setText("x1 = x2 = " + x1);
+}
+```
+
+**The repeated root.** 4x² + 4x + 1 is (2x + 1)², so its root is −0.5. ✅ The app said **x1 = x2 = 0.0**. In the D = 0 branch, `-b` and `2*a` are both `int`s, so `-4 / 8` is a whole-number division. 📘 The Java spec: "Integer division rounds toward `0`." −0.5 rounds toward zero to 0, and only then is it stored in the `double`. 1, 2, 1 came out right only because −2 / 2 is exactly −1. The two-root branch doesn't have this problem: `Math.sqrt` returns a `double`, so the top of that fraction is a `double` and the division is too.
+
+**The discriminant.** `b*b - 4*a*c` is also worked out in `int`s, as in part 4's cube, and stored in a `double` only at the end. ✅ With 1, 50000, 100 the app said **No real roots**. 50000² is 2,500,000,000, more than [the `int` maximum of 2,147,483,647](/blog/android-volume-area#bug-3-a-cube-with-a-negative-volume), so it wraps to −1,794,967,296. Take away 4 × 1 × 100 and D looks like −1,794,967,696, so the code goes into the "no real roots" branch. The real D is 2,499,999,600, with roots near −0.002 and −49999.998. ✅ One step smaller, 1, 46340, 100 worked, because 46340² = 2,147,395,600 still fits: "x1 = -0.002157962982892059" and "x2 = -46339.99784203702".
+
+![Three screenshots of the original app. Left: a = 4, b = 4, c = 1 gives x1 = x2 = 0.0. Middle: a = 0, b = 2, c = 1 gives x1 = NaN and x2 = -Infinity, the first line touching the Solve button. Right: a = 1, b = 50000, c = 100 gives No real roots.](/images/app-development/android-apps/android-quadratic-solver/wrong-answers.webp)
+
+### Bug 2: a = 0
+
+The readme ends: "The app covers all three cases". It covers the three signs of D, but a = 0 isn't a quadratic at all, and the formulas divide by 2a.
+
+- ✅ **0, 2, 1** gave **x1 = NaN** and **x2 = -Infinity**. D = 4 is positive, so the code takes the two-root branch, where the top of each fraction is a `double` and `2*a` becomes 0.0. 📘 "Division of a zero by a zero results in NaN": (−2 + 2) / 0.0. And "Division of a nonzero finite value by a zero results in a signed infinity": (−2 − 2) / 0.0.
+- ✅ **0, 0, 0** closed the app. D is 0, so the code takes the `int` branch, and 📘 "if the value of the divisor in an integer division is `0`, then an `ArithmeticException` is thrown."
+
+```text title="adb logcat -d -s AndroidRuntime:E, after 0, 0, 0 (✅)" output
+E AndroidRuntime: java.lang.ArithmeticException: divide by zero
+E AndroidRuntime: 	at com.example.quadraticequationsolver.MyEquation.solveEquation(MyEquation.java:67)
+```
+
+The same zero gives a strange answer or a crash, depending only on whether Java is doing `double` or `int` math at that line.
+
+![Three answers that whole-number math got wrong, with the input, the reason, what the app showed and the right answer. 4, 4, 1: D = 0, and -4 / 8 with ints rounds toward 0, so it shows x1 = x2 = 0.0 instead of -0.5. 0, 2, 1: a = 0, so the code divides by 2a = 0; as a double that gives NaN and -Infinity, and with ints, as for 0, 0, 0, it crashes. 1, 50000, 100: b * b is 2,500,000,000, more than an int holds, so it wraps to a negative D and the app says No real roots instead of -0.002 and -49999.998. The fix reads all three boxes as doubles and refuses a = 0.](/images/app-development/android-apps/android-quadratic-solver/three-wrong-answers.svg)
+
+### Bug 3: an empty box or a decimal closes the app
+
+The boxes have no `inputType`, so the keyboard offers letters (the left screenshot in Bug 4 shows it), and the code reads them with `Integer.parseInt`. 📘 It throws `NumberFormatException` "if the string does not contain a parsable integer." ✅ Three ways in:
+
+```text title="adb logcat -d -s AndroidRuntime:E (✅)" output
+Solve! with nothing typed:
+E AndroidRuntime: java.lang.NumberFormatException: s == null
+E AndroidRuntime: 	at com.example.quadraticequationsolver.MyEquation.solveEquation(MyEquation.java:51)
+
+a = 1.5:
+E AndroidRuntime: java.lang.NumberFormatException: For input string: "1.5"
+E AndroidRuntime: 	at com.example.quadraticequationsolver.MyEquation.solveEquation(MyEquation.java:51)
+
+b typed, solved, then cleared:
+E AndroidRuntime: java.lang.NumberFormatException: For input string: ""
+E AndroidRuntime: 	at com.example.quadraticequationsolver.MyEquation.solveEquation(MyEquation.java:52)
+```
+
+The first and third messages differ because of the binding. A box you never typed in has never called `setA`, so the field is still `null`. A box you typed in and then cleared called it with `""`. Either way the app closes. Negative whole numbers are fine: ✅ 1, −3, 2 was solved correctly.
+
+### Bug 4: the keyboard covers the form
+
+The layout pins the a box to the bottom of the screen with `layout_marginBottom="340dp"`, stacks the b box, the c box and the button under it, and pins the result 56 dp above the bottom. (The readme says the boxes are stacked "one below the other (`constraintTop_toBottomOf`)", which is true of b, c and the button, but not of a or the result.) ✅ Tapping the a box opened the keyboard with its top edge at **y = 1507 px**. The b box runs from 1460 to 1584 px, the c box from 1658 to 1782 and the button from 1884 to 2016. The keyboard covered most of the b box and all of the c box and the button. You can type a, but you can't see what you type into the other two or reach Solve! without closing the keyboard first.
+
+![Two screenshots with the keyboard open. Left, the original: only the Enter a box is visible above a full letter keyboard; the top of the Enter b box shows just above the keyboard's edge, and the c box and the Solve button are hidden. Right, after the fix: the three boxes, the Solve button and the empty result area all sit above a number keyboard with a minus key and a decimal point.](/images/app-development/android-apps/android-quadratic-solver/keyboard.webp)
+
+This is the edge-to-edge rule from [part 1](/blog/android-currency-converter) again. 📘 "Once you target SDK 35 or higher on a device running Android 15 or higher, your app is displayed edge-to-edge." This app targets 36. 📘 The keyboard is part of the same system: "Using WindowInsetsCompat, your app can query and control the on-screen keyboard (also called the IME) similar to the way it interacts with the system bars." The keyboard is an inset like the status bar, and an app drawn edge to edge has to make room for it itself. `MainActivity` imports `EdgeToEdge`, `Insets`, `ViewCompat` and `WindowInsetsCompat` and never uses them, the same clue as in parts 1 and 3.
+
+Two smaller layout problems come from placing views by fixed distances from the bottom edge. ✅ A two-line answer starts at y = 1966 px, but the button ends at 2016 px, so the first line of the answer runs into the button (it shows in the screenshots above). ✅ In landscape the a box started at y = 21 px, behind the clock in the status bar.
+
+### Bug 5: turning the phone empties the boxes
+
+✅ I solved 1, −3, 2, then turned the emulator to landscape (`accelerometer_rotation` off, `user_rotation` 1, as in part 1). All three boxes showed their hints, "Enter a", "Enter b" and "Enter c", and the answer was gone. Tapping Solve! closed the app:
+
+```text title="adb logcat -d -s AndroidRuntime:E, Solve! after rotating (✅)" output
+E AndroidRuntime: java.lang.NumberFormatException: s == null
+E AndroidRuntime: 	at com.example.quadraticequationsolver.MyEquation.solveEquation(MyEquation.java:51)
+```
+
+That's different from part 1, where ✅ a typed "10" survived rotation because an `EditText` saves its own text. 📘 "By default, a configuration change forces the system to destroy and recreate the Activity, including the UI and any objects derived from the Activity." The new `onCreate` makes a new `MyEquation`, whose `a`, `b` and `c` are `null`, and binds it. The binding then writes those values into the boxes with `TextViewBindingAdapter.setText`. My reading of the order, from the generated code and the screen: Android puts the old text back into the boxes, and the binding's first pass then replaces it with the new object's `null`s. `s == null` confirms that the new object never saw the old numbers.
+
+![The original app in landscape after rotating: the three boxes are empty and show Enter a, Enter b and Enter c, the first one behind the clock, and there is no answer under the Solve button. Below it, the fixed app after the same steps: the boxes still hold 1, -3 and 2, and the answer x1 = 2 and x2 = 1 is still shown.](/images/app-development/android-apps/android-quadratic-solver/rotation.webp)
+
+![Why rotating the original app emptied the boxes. Rotation destroys the activity and creates a new one. Android puts the old text, 1, -3 and 2, back into the EditTexts. The new onCreate made a new MyEquation whose a, b and c are null, and when the binding ran it wrote those nulls into the boxes, so they showed the hints Enter a, Enter b and Enter c, and tapping Solve crashed with NumberFormatException: s == null. After the fix, onSaveInstanceState stores a, b, c and the result in the Bundle, and onCreate puts them into the new MyEquation before binding it, so the binding writes the same values back.](/images/app-development/android-apps/android-quadratic-solver/rotation.svg)
+
+## The fix, tested on a local copy
+
+Changes on a scratch branch of my clone; nothing was pushed. Most of the work is in `MyEquation`:
+
+```diff title="MyEquation.java"
+ public class MyEquation extends BaseObservable {
+     String a;
+     String b;
+     String c;
+-    ActivityMainBinding binding;
++    String result;
+ 
+-    public MyEquation(ActivityMainBinding binding) {
+-        this.binding = binding;
+-    }
++    @Bindable
++    public String getResult() {
++        return result;
++    }
++
++    public void setResult(String result) {
++        this.result = result;
++        notifyPropertyChanged(BR.result);   // tells the TextView bound to it to redraw
++    }
+ 
+     public void solveEquation(View view) {
+-        int a = Integer.parseInt(getA());
+-        ... b and c the same way ...
+-        double discriminant = b*b - 4*a*c;
++        Double a = read(getA());
++        Double b = read(getB());
++        Double c = read(getC());
++        if (a == null || b == null || c == null) {
++            setResult("Enter a number in each box");
++            return;
++        }
++        if (a == 0) {
++            setResult("a = 0: not a quadratic");
++            return;
++        }
++        double discriminant = b * b - 4 * a * c;
+         ...
+-            x1 = -b/(2*a);
+-            binding.textView.setText("x1 = x2 = " + x1);
++            setResult("x1 = x2 = " + show(-b / (2 * a)));
+     }
++
++    // null for an empty box or text that is not a number
++    private static Double read(String text) {
++        if (text == null || text.trim().isEmpty()) return null;
++        try {
++            return Double.parseDouble(text.trim());
++        } catch (NumberFormatException e) {
++            return null;
++        }
++    }
++
++    // up to four decimals; + 0.0 turns -0.0 into 0.0
++    private static String show(double x) {
++        return FORMAT.format(x + 0.0);
++    }
+```
+
+`FORMAT` is a `DecimalFormat("0.####")` with US symbols, so answers show up to four decimals and no trailing zeros. The other two branches call `setResult` the same way. The activity and the layout change too:
+
+```diff title="MainActivity.java"
+     super.onCreate(savedInstanceState);
+-    setContentView(R.layout.activity_main);
+     mainBinding = DataBindingUtil.setContentView(this, R.layout.activity_main);
+-    MyEquation equation = new MyEquation(mainBinding);
++
++    // The app draws edge to edge: keep the form clear of the bars and the keyboard
++    ViewCompat.setOnApplyWindowInsetsListener(mainBinding.getRoot(), (v, insets) -> {
++        Insets bars = insets.getInsets(
++                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
++        v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++        return insets;
++    });
++
++    equation = new MyEquation();
++    if (savedInstanceState != null) {   // after a rotation, put back what was typed
++        equation.setA(savedInstanceState.getString("a"));
++        ... b, c and result the same way ...
++    }
+     mainBinding.setMyequation(equation);
+ }
++
++@Override
++protected void onSaveInstanceState(@NonNull Bundle outState) {
++    super.onSaveInstanceState(outState);
++    outState.putString("a", equation.getA());
++    ... b, c and result the same way ...
++}
+```
+
+```diff title="activity_main.xml (shortened)"
+-<androidx.constraintlayout.widget.ConstraintLayout ... android:background="@drawable/back">
++<FrameLayout ... android:background="@drawable/back">
++    <ScrollView ... android:fillViewport="true">
++        <LinearLayout ... android:orientation="vertical" android:gravity="bottom">
+             <EditText
+                 android:text="@={myequation.a}"
++                android:inputType="numberSigned|numberDecimal"
+                 ... />
+             ... the b and c boxes the same way, then the button ...
+             <TextView
++                android:text="@{myequation.result}"
+                 ... />
+```
+
+- **Numbers:** every box is read as a `double`, so no step is done in whole numbers: the D = 0 root is a `double` division and `b * b` can't wrap. 📘 `Double.parseDouble` throws `NullPointerException` "if the string is null" and `NumberFormatException` "if the string does not contain a parsable `double`", so `read()` checks for `null` and empty text first and catches the rest.
+- **a = 0** is refused with a message before any division.
+- **The answer is a bound property.** `getResult()` is `@Bindable`, `setResult()` calls `notifyPropertyChanged(BR.result)` as the guide describes, and the `TextView` reads it with `@{myequation.result}`. `MyEquation` no longer holds any views. The other setters still don't notify, and don't need to: the boxes are where `a`, `b` and `c` come from, and the one time the object has to fill the boxes, after rotation, is at the first bind.
+- **The keyboard:** 📘 `numberSigned` and `numberDecimal` "Can be combined with number and its other options to allow a signed number" and "a decimal (fractional) number". ✅ The keyboard became a number pad with a minus key and a decimal point.
+- **Room for the keyboard:** the listener pads the root `FrameLayout` by the system bars *and* the keyboard (`Type.ime()`), so the `ScrollView` inside it gets shorter when the keyboard opens. 📘 `fillViewport` "Defines whether the scrollview should stretch its content to fill the viewport", and a `ScrollView` "may have only one direct child", which is the `LinearLayout`. Its `gravity="bottom"` keeps the form under the chalk drawings, as before, and the answer now sits *under* the button instead of being pinned to the screen's bottom edge.
+- **Rotation:** as in [part 2](/blog/android-lottery), `onSaveInstanceState` puts the values in the `Bundle`, and the new `onCreate` puts them into the new `MyEquation` *before* binding it, so the first bind writes the right values into the boxes.
+- **One `setContentView`**, from `DataBindingUtil`.
+
+![Three screenshots of the fixed app. Left: 4, 4, 1 gives x1 = x2 = -0.5. Middle: 0, 2, 1 gives the message a = 0: not a quadratic. Right: 1, 50000, 100 gives x1 = -0.002 and x2 = -49999.998. In all three the answer sits below the Solve button.](/images/app-development/android-apps/android-quadratic-solver/after-the-fix.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| 1, −3, 2 | x1 = 2.0, x2 = 1.0 | x1 = 2, x2 = 1 |
+| 4, 4, 1 | x1 = x2 = 0.0 | x1 = x2 = -0.5 |
+| 1, 50000, 100 | No real roots | x1 = -0.002, x2 = -49999.998 |
+| 0, 2, 1 | x1 = NaN, x2 = -Infinity | a = 0: not a quadratic |
+| 0, 0, 0 | `ArithmeticException`, app closes | a = 0: not a quadratic |
+| 1.5, 2, 0.5 | 📘 `NumberFormatException` (seen with 1.5, 2, 1) | x1 = -0.3333, x2 = -1 |
+| Nothing typed, or b cleared | `NumberFormatException`, app closes | Enter a number in each box |
+| Keyboard open on the a box | b mostly hidden, c and Solve! hidden | All three boxes, Solve! and the answer above it (keyboard top at 1507 px, answer area ends at 1441 px) |
+| Rotate after solving 1, −3, 2 | Boxes empty, answer gone, Solve! crashes | 1, −3, 2 and x1 = 2, x2 = 1 still shown |
+| `FATAL EXCEPTION` lines in the log | One per crash above | 0 |
+
+✅ 1, 0, 0 shows "x1 = x2 = 0". With `double`s, `-b` for b = 0 is −0.0, which is why `show()` adds 0.0 before formatting.
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code and build it.** ✅ `git clone https://github.com/vineetganti/QuadraticEquationSolver.git`, then build as in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). Or open it in Android Studio 📘.
+2. **Install and start it.** ✅ `adb install -r app\build\outputs\apk\debug\app-debug.apk`, then start `com.example.quadraticequationsolver` with the `monkey` line from part 1.
+3. **Try the four answers.** ✅ 1, −3, 2; then 4, 4, 1; then 1, 50000, 100; then 0, 2, 1.
+4. **Crash it.** ✅ Run `adb logcat -c`, enter 0, 0, 0 and tap Solve!, then `adb logcat -d -s AndroidRuntime:E`. Start it again and tap Solve! with nothing typed.
+5. **Open the keyboard.** ✅ Tap the a box and look for the c box and the button.
+6. **Turn the phone.** ✅ Solve 1, −3, 2, run `adb shell settings put system accelerometer_rotation 0` and `adb shell settings put system user_rotation 1`, and look at the boxes. `user_rotation 0` turns it back.
+7. **Apply the fix.** ✅ Make the changes above, rebuild, and repeat steps 3 to 6.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| A repeated root shows as 0.0 | `-b / (2 * a)` with `int`s rounds toward 0 | Do the math in `double` |
+| "No real roots" for a large b | `b * b` overflows an `int` and D turns negative | The same |
+| NaN or -Infinity | a = 0, and a `double` divided by 0.0 | Check a = 0 before solving |
+| `ArithmeticException: divide by zero` | a = 0, and an `int` divided by 0 | The same |
+| `NumberFormatException: s == null` | A box never typed in: its `String` field is still `null` | Check for `null` and empty text before parsing |
+| `NumberFormatException: For input string: ""` | A box typed in and then cleared | The same |
+| The keyboard hides the form | Edge to edge is enforced when targeting 35+ on Android 15+, and the keyboard is an inset too | Pad by `Type.ime()` and let the form scroll |
+| Boxes empty after rotating | A new object full of `null`s is bound over the restored text | Save in `onSaveInstanceState`, fill the object before binding |
+| A value set in code doesn't show | The setter doesn't call `notifyPropertyChanged` | `@Bindable` getter plus `notifyPropertyChanged(BR.x)` in the setter |
+| The answer runs into the button | The answer is pinned 56 dp above the screen's bottom, not placed under the button | Stack the answer under the button |
+| The layout is inflated twice | `setContentView` and then `DataBindingUtil.setContentView` | Only the second |
+
+## What I learned
+
+- **Data binding moves code; it doesn't check it.** The binding itself worked every time. The bugs were in the arithmetic and in the object's life cycle.
+- **Types decide the answer.** The same division by zero gave NaN in one branch and a crash in the other, and `-4 / 8` was 0 only because both sides were `int`s.
+- **Two-way binding has a direction at each moment.** Typing goes from box to object; binding goes from object to box. Rotation used the second direction with an empty object.
+- **The keyboard is an inset, like the status bar.** Edge to edge covers it too, so handling only the bars isn't enough for a form.
+- **Test the edges of the math, not just the textbook example.** 1, −3, 2 passed. a = 0, an odd b with D = 0, a large b, an empty box and a rotation found the bugs.
+
+## What I'd do differently
+
+- Move the math into a plain class with no `View` parameter and test it: 4, 4, 1 → −0.5 would have failed at once.
+- Show the complex roots when D < 0, instead of "No real roots".
+- Show an error on the box that's wrong, rather than one message for all three.
+- Keep the values in a ViewModel with saved state, which [part 6](/blog/android-contacts-manager) introduces, rather than copying four strings by hand.
+
+## Summary
+
+The Quadratic solver turns on data binding, wraps its layout in `<layout>` with a `myequation` variable, binds three boxes two-way to the `String` fields of a `BaseObservable`, and binds the Solve! button to a method on it. Built again and run on an Android 17 emulator, the binding worked, but the math was done in `int`s: 4, 4, 1 gave 0.0 instead of −0.5, and b = 50000 overflowed into "No real roots". a = 0 gave NaN and −Infinity or closed the app, and empty boxes and decimals closed it too. The app is drawn edge to edge, so the keyboard covered the form. And rotating bound a new, empty object over the boxes, which emptied them. Two readme statements were corrected: both `setContentView` calls run, and the setters never call `notifyPropertyChanged`. Reading `double`s through a small helper, refusing a = 0, a bound result property, a signed decimal keyboard, a `ScrollView` padded for the keyboard and `onSaveInstanceState` fixed all of it on a local copy.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **Data binding** | The layout reads and writes an object through generated code | The whole app |
+| **`<layout>` and `<data>`** | Turn a layout into a binding and name its variables | `activity_main.xml` |
+| **Two-way binding, `@={}`** | Box to object as you type, object to box when bound | The three boxes |
+| **`BaseObservable`** | A base class that keeps the binding's listeners | `MyEquation` |
+| **`@Bindable` and `BR`** | Give a property an id the binding can be told about | `getA()`, `getResult()` |
+| **`notifyPropertyChanged`** | Tells the binding that one property changed | The fix's `setResult()` |
+| **Method reference, `::`** | A click calls a method on the bound object | `@{myequation::solveEquation}` |
+| **Integer division** | `int / int` rounds toward 0 | 4, 4, 1 |
+| **Integer overflow** | An `int` past 2,147,483,647 wraps around | b = 50000 |
+| **Division by zero** | `int`: an exception; `double`: NaN or infinity | a = 0 |
+| **`inputType`** | Which keyboard appears and what it allows | `numberSigned` with `numberDecimal` |
+| **IME insets** | The keyboard's space, reported like the system bars' | The keyboard fix |
+| **`onSaveInstanceState`** | Small values that survive the activity being recreated | The rotation fix |
+
+### Test yourself
+
+<details>
+<summary>1, 2, 1 gave the right answer and 4, 4, 1 didn't. Both have D = 0. Why?</summary>
+
+The D = 0 branch computes `-b / (2 * a)` with `int`s, and integer division rounds toward 0. For 1, 2, 1 that's −2 / 2 = −1, an exact division. For 4, 4, 1 it's −4 / 8 = −0.5, which rounds to 0, so the app shows 0.0.
+
+</details>
+
+<details>
+<summary>0, 2, 1 shows NaN and -Infinity, but 0, 0, 0 closes the app. Both divide by 2a = 0. What's different?</summary>
+
+The branch. For 0, 2, 1, D = 4 is positive, and that branch divides a `double` (it contains `Math.sqrt`) by 0, which gives NaN for 0 / 0 and −Infinity for −4 / 0. For 0, 0, 0, D is 0, and that branch divides an `int` by an `int` 0, which throws `ArithmeticException`.
+
+</details>
+
+<details>
+<summary>b = 46340 worked and b = 50000 said "No real roots". What happened in between?</summary>
+
+`b * b` is computed as an `int`. 46340² = 2,147,395,600 is just under the `int` maximum of 2,147,483,647. 50000² = 2,500,000,000 is over it, so it wraps to a negative number, D looks negative, and the code takes the "No real roots" branch.
+
+</details>
+
+<details>
+<summary>Typing changes MyEquation as you go. So why were the boxes empty after rotating?</summary>
+
+Rotation destroys the activity and creates a new one, and the new `onCreate` made a new `MyEquation` whose fields are `null`. When it was bound, the binding wrote those `null`s into the boxes, the object-to-box direction of two-way binding. The fix saves the values in `onSaveInstanceState` and puts them into the new object before binding it.
+
+</details>
+
+<details>
+<summary>In the fix, why does setResult() call notifyPropertyChanged, while setA(), setB() and setC() still don't?</summary>
+
+The answer changes in code, after the binding has run, so the `TextView` has to be told. `a`, `b` and `c` only change because the user typed in the boxes, so the boxes already show them. The one time the object has to fill the boxes is after rotation, and that happens at the first bind, which reads every property anyway.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/QuadraticEquationSolver](https://github.com/vineetganti/QuadraticEquationSolver).
+- **Data binding:** [work with observable data objects](https://developer.android.com/topic/libraries/data-binding/observability), [two-way data binding](https://developer.android.com/topic/libraries/data-binding/two-way), [`DataBindingUtil`](https://developer.android.com/reference/androidx/databinding/DataBindingUtil)
+- **Screens and input:** [display content edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge), [control and animate the software keyboard](https://developer.android.com/develop/ui/views/layout/sw-keyboard), [`inputType`](https://developer.android.com/reference/android/widget/TextView#attr_android:inputType), [`ScrollView`](https://developer.android.com/reference/android/widget/ScrollView), [configuration changes](https://developer.android.com/guide/topics/resources/runtime-changes), [saving UI state](https://developer.android.com/topic/libraries/architecture/saving-states)
+- **Java:** [division, in the Java Language Specification §15.17.2](https://docs.oracle.com/javase/specs/jls/se17/html/jls-15.html#jls-15.17.2), [`Integer.parseInt`](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Integer.html), [`Double.parseDouble`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/Double.html#parseDouble(java.lang.String))

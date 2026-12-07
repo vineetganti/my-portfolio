@@ -1,0 +1,10 @@
+{
+  "steps": [
+    {
+      "from": "GridView",
+      "to": "convertView?",
+      "label": "getView",
+      "type": "request"
+    }
+  ]
+}

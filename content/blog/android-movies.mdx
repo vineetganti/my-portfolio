@@ -1,0 +1,493 @@
+---
+title: "Movies: Retrofit, LiveData and Glide, and two crashes before the first poster"
+description: "Part 7 of Android, one app at a time. A Java app that asks The Movie Database for popular movies with Retrofit and Gson, passes them up through a repository, a ViewModel and LiveData, and shows a grid of posters with data binding and Glide. Built again and run on an Android 17 emulator, it closed 1.6 s after launch because it has no INTERNET permission, and then crashed on an empty constructor. With both patched, the refresh spinner never stopped, every rotation fetched the list again, and fitXY squashed the posters."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 7
+tags: ["Android", "Java", "Retrofit", "LiveData", "MVVM"]
+---
+
+This app shows the twenty most popular movies of the moment in a two-column grid: a poster, the title and the average rating, with pull-down-to-refresh. It is the first app in the series that talks to the internet. The data comes from **The Movie Database (TMDB)**, through three new tools: **Retrofit** to call the web API, **Gson** to turn the JSON into Java objects, and **Glide** to load the posters. It also adds structure around them, in the shape known as MVVM: a repository fetches, a ViewModel holds, and the screen observes a `LiveData`.
+
+I started learning Android on Udemy, and I built this app while following **Abbass Masri's Android course (Master Coding)** there. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/TheMovieApp](https://github.com/vineetganti/TheMovieApp). Its readme is a 40 KB walkthrough I wrote as I learned, and it already flags four problems in the code. Running the app found two crashes before any of them could show, and two of the readme's claims about how the app behaves turned out to be wrong.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** `MainActivity` observes a `LiveData` from `MainActivityViewModel`, whose `MovieRepository` calls TMDB's `movie/popular` through Retrofit. Gson turns the answer into `Movie` objects, and each card binds the title and rating with data binding, while a `@BindingAdapter` hands the poster to Glide.
+- **Crash 1:** the manifest has no INTERNET permission. ✅ The app closed **1.6 s after launch** with `SecurityException: Permission denied (missing INTERNET permission?)`.
+- **Crash 2:** with the permission added, ✅ TMDB answered (HTTP 200, 20 movies), and then `new MovieAdapter(this, movies)` reached a constructor with an empty body. The app closed with a `NullPointerException` in `getItemCount()`.
+- **With both patched on a local copy:** ✅ one pull to refresh made three adapters, the spinner was still turning 30 s later, and a second pull sent no request. ✅ Each rotation sent a new request and jumped back to the top of the list. ✅ Offline, the screen stayed blank with no message. ✅ `fitXY` stretched the posters 1.4× too wide (3.1× in landscape), and the first row sat under the status bar.
+- **Readme corrections:** a rotation *does* fetch again; as committed, a network problem isn't silent but closes the app; the readme's adapter isn't the one in the code; the versions it lists are older than the ones the build uses.
+- **The fix:** add the permission; one constructor and one adapter; load in the ViewModel and observe once; stop the spinner; show errors; pad for the system bars; `centerCrop` with 2 to 4 columns. ✅ The list on launch, one request per pull, none per rotation, the same rows after turning the phone, a message when offline, and 0 crashes.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. **Movies** (this post): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb`, read the screen with `uiautomator dump`, and read the crashes and a few added log lines with `adb logcat`.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The app called the live TMDB API, so the movies on screen are TMDB's popular list on that day. The posters in the screenshots are blurred, because the artwork belongs to the films' studios. Movie data comes from TMDB; neither the app nor this post is endorsed or certified by TMDB. Every request carries an API key, which is left out of all the logs here.
+
+The fixes and experiments were made on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: a grid of popular movies
+
+The app has one screen. A `SwipeRefreshLayout` wraps a `RecyclerView` with a `GridLayoutManager` of two columns, and each card is a `CardView` with a poster, a title and a rating. Pulling down should fetch the list again.
+
+<Callout type="analogy" title="The readme's restaurant, as it actually ran">
+
+The readme explains the layers as a restaurant: the screen is the customer, the ViewModel the waiter, the repository the kitchen manager, and the model and API service the chefs and the pantry. The run found a restaurant with no door to the street (no INTERNET permission), and a waiter who carries the food to a table that was never set (the empty constructor). Once those were fixed, the waiter never said the order was complete (the spinner), and ordered the whole meal again whenever the customer changed seats (rotation).
+
+</Callout>
+
+## Setup
+
+The commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). ✅ The build finished with `BUILD SUCCESSFUL` and one note, "MovieAdapter.java uses or overrides a deprecated API", from `getAdapterPosition()`, as in [part 3](/blog/android-sports-and-market). The app reads a TMDB API key from the string resource `api_key` in `res/values/strings.xml`; to run it yourself, put your own free TMDB key there.
+
+## The ideas, shown on this app
+
+### Retrofit: an interface becomes a web request
+
+```java title="MovieApiService.java and RetrofitInstance.java (shortened)"
+public interface MovieApiService {
+    @GET("movie/popular")
+    Call<Result> getPopularMovies(@Query("api_key") String apiKey);
+}
+
+private static String BASE_URL = "https://api.themoviedb.org/3/";
+...
+retrofit = new Retrofit.Builder()
+        .baseUrl(BASE_URL)
+        .addConverterFactory(GsonConverterFactory.create())
+        .build();
+return retrofit.create(MovieApiService.class);
+```
+
+You describe the request as a Java interface, and Retrofit writes the class that makes it. `@GET("movie/popular")` is added to the base URL, and `@Query("api_key")` puts the argument into the query string, so the call becomes a GET to `https://api.themoviedb.org/3/movie/popular?api_key=...`. 📘 TMDB describes that endpoint as "Get a list of movies ordered by popularity." ✅ It answered with HTTP 200 and 20 movies, page 1 of the list.
+
+### Gson: JSON names to Java fields
+
+```java title="Movie.java and Result.java (shortened)"
+public class Result {
+    @SerializedName("page")    private Integer pageNumber;
+    @SerializedName("results") private List<Movie> results = null;
+    ...
+}
+
+public class Movie extends BaseObservable {
+    @SerializedName("title")        private String title;
+    @SerializedName("poster_path")  private String posterPath;
+    @SerializedName("vote_average") private Double voteAverage;
+    ...
+}
+```
+
+`GsonConverterFactory` turns the JSON body into a `Result`. `@SerializedName` links a JSON name such as `poster_path` to a Java field such as `posterPath`. The classes carry `@Generated("jsonschema2pojo")`: they were generated from a sample response, which is why every field TMDB sends is there, used or not.
+
+### Repository, ViewModel and LiveData
+
+```java title="MovieRepository.java, getMutableLiveData()"
+Call<Result> call = movieApiService.getPopularMovies(
+        application.getApplicationContext().getString(R.string.api_key));
+call.enqueue(new Callback<Result>() {
+    @Override
+    public void onResponse(Call<Result> call, Response<Result> response) {
+        Result result = response.body();
+        if (result != null && result.getResults() != null) {
+            movies = (ArrayList<Movie>) result.getResults();
+            mutableLiveData.setValue(movies);
+        }
+    }
+    @Override
+    public void onFailure(Call<Result> call, Throwable t) {}
+});
+return mutableLiveData;
+```
+
+`enqueue` sends the request on a background thread and calls back on the main thread when it finishes, so the method returns the `LiveData` straight away, empty, and fills it later. The readme explains this well. `MainActivityViewModel` extends `AndroidViewModel`, 📘 a "ViewModel that has access to the Application context", which the repository needs to read the key from resources. The activity observes what the ViewModel returns, and 📘 "If LiveData already has data set, it will be delivered to the observer." That sentence explains half of what follows.
+
+### Data binding in each card, and a binding adapter for the poster
+
+```xml title="movie_list_item.xml (shortened)"
+<ImageView
+    bind:posterPath="@{movie.posterPath}"
+    android:layout_height="200dp"
+    android:scaleType="fitXY" ... />
+<TextView android:text="@{movie.title}" ... />
+<TextView android:text="@{Double.toString(movie.voteAverage)}" ... />
+```
+
+```java title="Movie.java, the binding adapter"
+@BindingAdapter({"posterPath"})
+public static void loadImage(ImageView imageView, String imageURL) {
+    Glide.with(imageView.getContext())
+            .load("https://image.tmdb.org/t/p/w500" + imageURL)
+            .into(imageView);
+}
+```
+
+As in [part 5](/blog/android-quadratic-solver), the layout reads an object, here a `Movie`. An `ImageView` has no "poster path" attribute, so the app defines one. 📘 "Binding adapters are responsible for making the appropriate framework calls to set values", and "A static binding adapter method with the BindingAdapter annotation lets you customize how a setter for an attribute is called." This one passes the path to Glide. 📘 TMDB builds an image URL from "a `base_url`, a `file_size` and a `file_path`"; here those are `https://image.tmdb.org/t/p/`, `w500` and the movie's `poster_path`. (The `bind:` prefix in the layout is declared as the tools namespace. Data binding matched the attribute by its name anyway: ✅ the posters loaded.)
+
+![Where the movies come from, after the fix. MainActivity observes the ViewModel's LiveData once, in onCreate. MainActivityViewModel calls the repository's loadPopularMovies once, when it is created, and again on each pull to refresh. MovieRepository asks Retrofit for movie/popular with the API key; Retrofit sends the request to the TMDB API, Gson turns the JSON into a Result with a list of Movie objects, and the repository sets that list on its LiveData, which reaches MainActivity. Each card binds the title and rating with data binding, and a @BindingAdapter for posterPath hands the poster's path to Glide, which loads it from image.tmdb.org at width 500.](/images/app-development/android-apps/android-movies/journey.svg)
+
+### Pull to refresh
+
+📘 "The activity that instantiates this view should add an OnRefreshListener to be notified whenever the swipe to refresh gesture is completed." The listener here calls `getPopularMovies()` again, which observes the `LiveData` again and, through the repository, sends a new request. The spinner is the layout's job to show and the app's job to stop, with `setRefreshing(false)`.
+
+## What the emulator showed
+
+### Crash 1: no INTERNET permission
+
+✅ The first launch lasted 1.6 seconds:
+
+```text title="adb logcat -d -s AndroidRuntime:E, first launch (✅, shortened)" output
+E AndroidRuntime: FATAL EXCEPTION: OkHttp Dispatcher
+E AndroidRuntime: java.lang.SecurityException: Permission denied (missing INTERNET permission?)
+E AndroidRuntime: 	at java.net.Inet6AddressImpl.lookupHostByName(Inet6AddressImpl.java:150)
+E AndroidRuntime: 	...
+E AndroidRuntime: 	at okhttp3.internal.connection.RealCall$AsyncCall.run(RealCall.kt:517)
+E AndroidRuntime: Caused by: android.system.GaiException: android_getaddrinfo failed: EAI_NODATA (No address associated with hostname)
+```
+
+The manifest declares the activity and nothing else. 📘 "To perform network operations in your application, your manifest must include the following permissions", and the first is `android.permission.INTERNET`. 📘 It is a normal permission: "granted at install time and don't need to be requested at runtime." So it is one line, and without it the system refuses even to look up `api.themoviedb.org`.
+
+**Correction: not silent.** The readme says that with the empty `onFailure`, "network failures are silent — the user just sees a stale (or empty) screen". For the code as committed, that's wrong. ✅ The exception was thrown on OkHttp's background thread, the "OkHttp Dispatcher" in the log, and nothing caught it. An uncaught exception on any thread closes the app.
+
+### Crash 2: a constructor with an empty body
+
+✅ With only the permission added, on a scratch branch, TMDB answered, and the app closed as the list arrived:
+
+```text title="adb logcat -d -s AndroidRuntime:E, permission added (✅)" output
+E AndroidRuntime: FATAL EXCEPTION: main
+E AndroidRuntime: java.lang.NullPointerException: Attempt to invoke virtual method 'int java.util.ArrayList.size()' on a null object reference
+E AndroidRuntime: 	at com.vineetganti.themovieapp.view.MovieAdapter.getItemCount(MovieAdapter.java:47)
+```
+
+```java title="MovieAdapter.java, the two constructors, and the call in MainActivity"
+public MovieAdapter(ArrayList<Movie> movieArrayList, Context context) {
+    this.movieArrayList = movieArrayList;
+    this.context = context;
+}
+
+public MovieAdapter(MainActivity mainActivity, ArrayList<Movie> movies) {
+}
+
+// MainActivity.displayMoviesInRecyclerView()
+movieAdapter = new MovieAdapter(this, movies);
+```
+
+The call passes an activity first and a list second. Only the second constructor accepts them in that order, and its body is empty, so `movieArrayList` stays `null` and the first `getItemCount()` throws. It looks like an IDE quick fix: "create constructor `MovieAdapter(MainActivity, ArrayList)`" makes the red underline go away and leaves an empty body. **Correction:** the readme shows a single `MovieAdapter(Context context, ArrayList<Movie> movieArrayList)` that stores both values. That isn't the code in the repo.
+
+![Two crashes before the first poster. As the code is on GitHub: the app starts, Retrofit sends the request on OkHttp's background thread, and because the manifest has no INTERNET permission the lookup of the server's name fails with SecurityException: Permission denied (missing INTERNET permission?), which closes the app about 1.6 seconds after launch. With the permission added: the request returns HTTP 200 with 20 movies, MainActivity calls new MovieAdapter(this, movies), and the only constructor that accepts a MainActivity and then an ArrayList has an empty body, so the adapter's list stays null and getItemCount throws a NullPointerException.](/images/app-development/android-apps/android-movies/two-crashes.svg)
+
+To see the rest, I filled in the empty constructor on the same scratch branch and added four `Log.d` lines: in `onCreate`, before each request, on each response, and in the observer's `onChanged`, which makes a new adapter every time it runs.
+
+![Three screenshots of the app with both crashes patched, posters blurred. Left: the grid starts at the very top of the screen, with the first two posters behind the status bar. Middle: 20 seconds after a pull to refresh, the round refresh spinner is still showing at the top. Right: started with Wi-Fi and mobile data off, the screen is empty, with no message.](/images/app-development/android-apps/android-movies/before.webp)
+
+### Pull to refresh: three adapters, and a spinner that never stops
+
+✅ One pull, read from the log:
+
+```text title="adb logcat -s MovieBlog:D, one pull to refresh (✅)" output
+18:33:07.189 D MovieBlog: request sent
+18:33:07.190 D MovieBlog: onChanged: new adapter
+18:33:07.349 D MovieBlog: response 200, 20 movies, page 1
+18:33:07.349 D MovieBlog: onChanged: new adapter
+18:33:07.352 D MovieBlog: onChanged: new adapter
+```
+
+Three adapters for one pull. `getPopularMovies()` calls `observe()` again, so the screen now has two observers. The new one is handed the list that's already there at once (the first adapter, 1 ms after the request). When the answer arrives, `setValue` runs both observers: two more adapters. Each `new MovieAdapter` replaces the list's adapter, so the grid is rebuilt from scratch each time.
+
+The readme flags both causes: "`swipeRefreshLayout.setRefreshing(false)` is never called", and the method "re-attaches a new observer every time it's called". The run adds what that looks like. ✅ The spinner was still turning 30 seconds later. ✅ A second pull sent **no request at all**: zero log lines. My reading is that a layout that still thinks it's refreshing doesn't start another refresh. That fits the fixed app, where `setRefreshing(false)` runs and ✅ every pull sent a request. So the observers don't keep piling up with every refresh, as the readme expects. The stuck spinner stops them at two per screen, and 📘 "If the owner moves to the DESTROYED state, the observer will automatically be removed".
+
+![One pull to refresh, counted with log lines. Before the fix: the pull calls getPopularMovies again, which adds a second observer and sends a request. The new observer gets the list that is already there at once, so a first new adapter is made; when the response arrives both observers run, making a second and a third adapter. setRefreshing(false) is never called, so the spinner was still turning 30 seconds later, and a second pull sent no request at all, because the layout ignores pulls while it is refreshing. After the fix: the pull calls viewModel.refresh, one request is sent, the single observer passes the list to setMovies on the one adapter, and setRefreshing(false) stops the spinner; a second pull sent a second request.](/images/app-development/android-apps/android-movies/refresh.svg)
+
+### Rotation: a new request, and back to the top
+
+The readme says of rotation: "The movie data already loaded? Still there. No refetch needed." ✅ I scrolled down until *Whalefall* and *Clayface* were the top row, then turned the emulator to landscape:
+
+```text title="adb logcat -s MovieBlog:D, one rotation (✅)" output
+18:34:17.751 D MovieBlog: onCreate
+18:34:17.759 D MovieBlog: request sent
+18:34:17.767 D MovieBlog: onChanged: new adapter
+18:34:18.041 D MovieBlog: response 200, 20 movies, page 1
+18:34:18.041 D MovieBlog: onChanged: new adapter
+```
+
+**Correction: it does fetch again.** Half of the readme's claim holds: the ViewModel survived, and its list reached the new screen 16 ms after `onCreate`. But `onCreate` calls `getPopularMovies()`, which calls the repository's `getMutableLiveData()`, which sends a request every time it's called. ✅ Every rotation, in either direction, sent one. Its answer built yet another adapter, and ✅ the grid jumped back to the start: *Avengers: Doomsday* was the top row again. ✅ The spinner from an earlier, unfinished refresh was still turning in landscape too.
+
+### Offline: nothing
+
+✅ With Wi-Fi and mobile data turned off (`adb shell svc wifi disable` and `svc data disable`) and the permission added, one request went out, no answer came back, and the screen stayed empty, with no message and no spinner. Here the readme is right: once the app *can* use the network, a failed request goes to the empty `onFailure` and the user is told nothing.
+
+### The screen: under the status bar, and squashed posters
+
+The app targets API 36, so Android 17 draws it edge to edge, [as in part 1](/blog/android-currency-converter). ✅ The first poster starts at y = 14 px, the card's 5 dp margin, under the 136 px status bar, with the clock drawn over the artwork.
+
+The posters are stretched. TMDB's `w500` posters are 500 × 750 px (✅ the example poster in TMDB's image docs), a 2:3 shape, and each card's `ImageView` is 512 × 550 px with `scaleType="fitXY"`. 📘 `FIT_XY` means "Scale the image using Matrix.ScaleToFit.FILL": fill the box in both directions, whatever the shape. So a 2:3 poster in a box that's nearly square comes out 1.4× too wide. In landscape, with still two columns, ✅ each card was 1142 × 550 px, and the posters were 3.1× too wide.
+
+![Two landscape screenshots with posters blurred. Top, before the fix: two very wide cards per row, the posters stretched across them. Bottom, after the fix: four cards per row, each poster cropped to fill its card, and the status bar has its own strip above the grid.](/images/app-development/android-apps/android-movies/landscape.webp)
+
+![What the two scale types do to a 2:3 poster, drawn with a circle standing in for the artwork. TMDB's w500 poster is 500 by 750 pixels. fitXY fills the 512 by 550 pixel card exactly, so the circle becomes an ellipse 1.4 times as wide as it is tall; in landscape, with two columns, the card is 1142 by 550 and the circle is 3.1 times as wide as tall. centerCrop scales the poster to the card's width, 512 by 768, keeps the shape, and cuts the top and bottom 14 percent each, which the card doesn't show.](/images/app-development/android-apps/android-movies/scale-types.svg)
+
+Smaller things: ✅ films that aren't out yet, like *Avengers: Doomsday*, show a rating of "0.0", and others show three decimals, like "7.653". Tapping a card does nothing; the readme says the listener is a placeholder. And only page 1 is loaded, 20 movies; [part 9](/blog/android-paging) loads more as you scroll.
+
+**Two smaller readme corrections.** Its dependency table lists Retrofit 2.9.0, Glide 4.16.0 and Material 1.9.0, but the build uses Retrofit 3.0.0, Glide 5.0.5 and Material 1.14.0 (📘 `app/build.gradle.kts` and the version catalog). And it mentions "the `content_movie.xml` layout you have" for a details screen; there is no such layout in the repo.
+
+## The fix, tested on a local copy
+
+Changes on a scratch branch of my clone; nothing was pushed.
+
+```diff title="AndroidManifest.xml and MovieAdapter.java"
+ <manifest ...>
++    <uses-permission android:name="android.permission.INTERNET" />
+
+-    public MovieAdapter(ArrayList<Movie> movieArrayList, Context context) { ... }
+-    public MovieAdapter(MainActivity mainActivity, ArrayList<Movie> movies) {
+-    }
++    public MovieAdapter(Context context, ArrayList<Movie> movieArrayList) {
++        this.movieArrayList = movieArrayList;
++        this.context = context;
++    }
++
++    public void setMovies(List<Movie> movies) {
++        movieArrayList.clear();
++        movieArrayList.addAll(movies);
++        notifyDataSetChanged();
++    }
+```
+
+```diff title="MovieRepository.java and MainActivityViewModel.java"
+-    public MutableLiveData<List<Movie>> getMutableLiveData() {
++    public LiveData<List<Movie>> getMovies() { return movies; }
++    public LiveData<String> getError() { return error; }
++
++    // Sends one request; the answer arrives later in movies or error
++    public void loadPopularMovies() {
+         ...
+-            if (result != null && result.getResults() != null) { ... }
++            if (response.isSuccessful() && result != null && result.getResults() != null) {
++                movies.setValue(result.getResults());
++            } else {
++                error.setValue("TMDB answered with HTTP " + response.code());
++            }
+         ...
+-        public void onFailure(Call<Result> call, Throwable t) {}
++        public void onFailure(Call<Result> call, Throwable t) {
++            Log.w("MovieRepository", "request failed", t);
++            error.setValue("Couldn't load movies. Check the connection and pull down to retry.");
++        }
+
+ // MainActivityViewModel
+     public MainActivityViewModel(@NonNull Application application) {
+         super(application);
+         this.repository = new MovieRepository(application);
++        repository.loadPopularMovies();   // once per ViewModel, so a rotation doesn't fetch again
+     }
++    public void refresh() { repository.loadPopularMovies(); }
+```
+
+```java title="MainActivity.java, the new onCreate (getPopularMovies and displayMoviesInRecyclerView are gone)"
+protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    binding = DataBindingUtil.setContentView(this, R.layout.activity_main);
+    viewModel = new ViewModelProvider(this).get(MainActivityViewModel.class);
+
+    // One adapter for the life of the screen; new data replaces its list
+    movieAdapter = new MovieAdapter(this, new ArrayList<>());
+    int columns = Math.max(2, getResources().getConfiguration().screenWidthDp / 180);
+    binding.recyclerview.setLayoutManager(new GridLayoutManager(this, columns));
+    binding.recyclerview.setAdapter(movieAdapter);
+
+    // Edge to edge: keep the first and last rows clear of the system bars
+    ViewCompat.setOnApplyWindowInsetsListener(binding.recyclerview, (v, insets) -> {
+        Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+        v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+        return insets;
+    });
+
+    swipeRefreshLayout = binding.swipeLayout;
+    swipeRefreshLayout.setColorSchemeResources(R.color.black);
+    swipeRefreshLayout.setOnRefreshListener(() -> viewModel.refresh());
+
+    // Observe once: the ViewModel fetches, the screen only shows what arrives
+    viewModel.getAllMovies().observe(this, movies -> {
+        movieAdapter.setMovies(movies);
+        swipeRefreshLayout.setRefreshing(false);
+    });
+    viewModel.getError().observe(this, message -> {
+        if (message == null) return;
+        swipeRefreshLayout.setRefreshing(false);
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        viewModel.clearError();   // shown once, not again after a rotation
+    });
+}
+```
+
+```diff title="activity_main.xml, movie_list_item.xml and themes.xml"
+     android:id="@+id/recyclerview"
++    android:clipToPadding="false"
+
+-    android:scaleType="fitXY"/>
++    android:scaleType="centerCrop"/>
+
++    <item name="android:windowLightStatusBar">true</item>
+```
+
+- **The two crashes:** the permission, and one constructor that stores what it's given, in the order the readme already showed.
+- **Load in the ViewModel, observe in the activity.** The first request starts when the ViewModel is created, and 📘 the ViewModel "caches state and persists it through configuration changes", so a rotation finds the list and asks for nothing. The activity observes once and never sends requests itself; a pull calls `refresh()`.
+- **One adapter.** It's made once, and `setMovies()` swaps its list. That also keeps the scroll position across a rotation, because the grid is never handed a new adapter.
+- **The spinner:** every result, list or error, ends with `setRefreshing(false)`. 📘 The method is described as "Notify the widget that refresh state has changed."
+- **Errors are shown.** `onFailure` and a non-2xx answer both set an error message, which the activity shows once as a Toast. Clearing it after showing stops the same message coming back after a rotation, since a `LiveData` hands its last value to every new observer.
+- **The screen:** the insets listener pads the grid by the system bars, and `clipToPadding="false"` lets cards scroll under them, as in part 3. With a light background now behind the status bar, `windowLightStatusBar` makes its icons dark; the night theme is unchanged. 📘 `CENTER_CROP` scales "uniformly (maintain the image's aspect ratio)" until the image covers the box, and then centres it. The column count follows the width: ✅ 393 dp in portrait gives 2, 851 dp in landscape gives 4.
+- **The empty click listener** is gone, and with it the deprecated `getAdapterPosition()`: ✅ the build's deprecation note went away.
+
+![Two screenshots of the fixed app, posters blurred. Left: the grid starts below the status bar, whose clock and icons are now dark on the light background. Right: started with Wi-Fi and mobile data off, the screen is empty except for a toast at the bottom: Couldn't load movies. Check the connection and pull down to retry.](/images/app-development/android-apps/android-movies/after-the-fix.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Launch | `SecurityException`, the app closes after 1.6 s | 20 movies in a grid |
+| Launch, permission added only | `NullPointerException` in `getItemCount()` | (both fixed) |
+| One pull to refresh | 1 request, 3 new adapters, spinner still turning after 30 s | 1 request, spinner stops |
+| A second pull | No request | A second request |
+| Rotate after scrolling | 1 request; back at the first row | 0 requests; the row with *Whalefall* and *Clayface* still on screen |
+| Landscape | 2 columns, posters 3.1× too wide | 4 columns, posters cropped, not stretched |
+| Launch offline | Blank, no message (permission added) | Blank, with the message "Couldn't load movies. Check the connection and pull down to retry." |
+| Pull while offline | (not run) | The same message, and the spinner stops |
+| Back online, pull | (not run) | The list loads |
+| First row | Under the status bar, at y = 14 px | Below it, at y = 150 px |
+| Crashes in the log | Two, one per launch | 0 |
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code and a key.** ✅ `git clone https://github.com/vineetganti/TheMovieApp.git`, and put your own TMDB API key in `app/src/main/res/values/strings.xml` as `api_key`.
+2. **Build, install and start it.** ✅ As in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line); the package is `com.vineetganti.themovieapp`. Then `adb logcat -d -s AndroidRuntime:E` shows crash 1.
+3. **Add the permission** ✅ to `AndroidManifest.xml`, rebuild and start again for crash 2.
+4. **Fill in the empty constructor** ✅ (`this.context = mainActivity; this.movieArrayList = movies;`) to see the list.
+5. **Pull, rotate and go offline.** ✅ Pull down twice; turn the phone with `adb shell settings put system user_rotation 1` (with `accelerometer_rotation` set to 0); and try `adb shell svc wifi disable` and `adb shell svc data disable` before a launch. Turn them back on with `enable`.
+6. **Apply the fix** ✅ and repeat steps 2 and 5.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `SecurityException: Permission denied (missing INTERNET permission?)` | No `INTERNET` permission in the manifest | `<uses-permission android:name="android.permission.INTERNET" />` |
+| `NullPointerException` in `getItemCount()` | The constructor the call reaches doesn't store the list | One constructor that stores both values |
+| The refresh spinner never stops | `setRefreshing(false)` is never called | Call it when the data or an error arrives |
+| A second pull does nothing | The layout still thinks it's refreshing | The same |
+| Extra adapters after a refresh | `observe()` called again; a new observer gets the current value at once | Observe once, in `onCreate` |
+| Every rotation sends a request | The activity starts the request in `onCreate` | Start it in the ViewModel |
+| The list jumps to the top | A new adapter replaces the old one | Keep one adapter and change its data |
+| A blank screen when offline | Empty `onFailure` | Report the error to the screen |
+| Stretched posters | `fitXY` ignores the image's shape | `centerCrop`, or a box with the poster's 2:3 shape |
+| The first row under the status bar | Edge to edge, no insets handled | Pad by the system bars, `clipToPadding="false"` |
+
+## What I learned
+
+- **A missing permission doesn't always fail quietly.** Here it closed the app before the first poster, on a thread the code never mentions.
+- **Overloads that take the same types in a different order are a trap.** The compiler picks the one that matches the arguments, and an empty body compiles without a word.
+- **LiveData hands its latest value to every new observer.** That's why the list was back instantly after a rotation, and why a second `observe()` made an extra adapter.
+- **A ViewModel only helps if the work starts in it.** It survived the rotation, but the request lived in `onCreate`, so it ran every time anyway.
+- **Statements about behaviour need a run.** "No refetch needed" and "network failures are silent" both read well, and both were wrong for the code as committed.
+
+## What I'd do differently
+
+- Keep the API key out of version control: in `local.properties`, which isn't committed, passed into the build as a `BuildConfig` field. Treat any key that was ever committed as public: revoke it and create a new one.
+- Show TMDB's attribution inside the app. 📘 TMDB says "every application that uses our data or images is required to properly attribute TMDB as the source", and this app shows none.
+- Use `ListAdapter` with `DiffUtil` instead of `notifyDataSetChanged()`, so a refresh only redraws what changed.
+- Show the rating with one decimal, and "No votes yet" when there are none.
+- Open a details screen on tap, as the readme suggests, and load further pages as you scroll ([part 9](/blog/android-paging)).
+
+## Summary
+
+The Movies app asks TMDB for its popular list through a Retrofit interface. Gson turns the JSON into `Movie` objects, a repository puts them in a `LiveData` that an `AndroidViewModel` exposes, and the activity observes it and shows a grid of cards. Each card binds its title and rating with data binding, and a `@BindingAdapter` loads its poster with Glide. Built again and run on an Android 17 emulator, it closed 1.6 seconds after launch because the manifest has no INTERNET permission, and with that added it crashed on an empty constructor. With both patched, one pull to refresh made three adapters and left the spinner turning, so the next pull did nothing. Every rotation sent a new request and lost the scroll position, an offline launch showed nothing at all, the first row sat under the status bar, and `fitXY` stretched the posters. The readme's claims that a rotation doesn't fetch again and that failures are silent were corrected. Loading in the ViewModel, observing once, keeping one adapter, stopping the spinner, showing errors, padding for the system bars and `centerCrop` fixed all of it on a local copy.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **Retrofit** | Turns an annotated interface into HTTP requests | `MovieApiService` |
+| **Gson and `@SerializedName`** | Maps JSON names to Java fields | `Movie`, `Result` |
+| **`enqueue`** | Sends the request in the background and calls back later | `MovieRepository` |
+| **`INTERNET` permission** | Required for any network access; granted at install | Crash 1 |
+| **Repository** | One class that knows where the data comes from | `MovieRepository` |
+| **`AndroidViewModel`** | A ViewModel with the `Application` context | Reading the API key |
+| **`LiveData.observe`** | Delivers the current value at once, then each change | Rotation, refresh |
+| **Binding adapter** | Custom code for a custom layout attribute | `bind:posterPath` |
+| **Glide** | Loads an image from a URL into an `ImageView` | The posters |
+| **`SwipeRefreshLayout`** | Pull-to-refresh; the app must stop the spinner | The stuck spinner |
+| **`scaleType`** | How an image is fitted into its box | `fitXY`, `centerCrop` |
+
+### Test yourself
+
+<details>
+<summary>The app closed 1.6 s after launch. Why didn't the empty onFailure keep it quiet, as the readme expects?</summary>
+
+The exception wasn't caught anywhere. The log shows it as a `FATAL EXCEPTION` on the "OkHttp Dispatcher" thread, and an uncaught exception on any thread closes the app. With the permission in place, being offline is an ordinary failed request: ✅ the fixed app logged "request failed" from `onFailure` and showed its message.
+
+</details>
+
+<details>
+<summary>`new MovieAdapter(this, movies)` compiled. Why was the adapter's list null?</summary>
+
+The arguments are an activity and then a list, and only `MovieAdapter(MainActivity, ArrayList<Movie>)` accepts them in that order. That constructor's body is empty, so nothing is stored. The other constructor, which does store them, expects the list first.
+
+</details>
+
+<details>
+<summary>Why did one pull to refresh create three adapters?</summary>
+
+The pull called `observe()` again, so there were two observers. `LiveData` gave the new one the list it already had straight away: adapter one. When the response arrived, `setValue` ran both observers: adapters two and three.
+
+</details>
+
+<details>
+<summary>The ViewModel survived the rotation, yet a request went out. Why, and what does the fix change?</summary>
+
+`onCreate` runs again on the new activity, and it called `getPopularMovies()`, which asked the repository for its `LiveData`, and that method sends a request every time. The fix starts the first request in the ViewModel's constructor, which runs once per ViewModel, so a rotation only observes.
+
+</details>
+
+<details>
+<summary>Why does fitXY distort a poster, and what does centerCrop give up instead?</summary>
+
+`fitXY` scales the width and the height separately to fill the box, so a 2:3 poster in a 512 × 550 px box comes out 1.4× too wide. `centerCrop` scales both by the same amount until the box is covered, which keeps the shape but cuts what doesn't fit: here about 14% at the top and at the bottom.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/TheMovieApp](https://github.com/vineetganti/TheMovieApp).
+- **TMDB:** [popular movies](https://developer.themoviedb.org/reference/movie-popular-list), [image basics](https://developer.themoviedb.org/docs/image-basics), [logos and attribution](https://www.themoviedb.org/about/logos-attribution)
+- **Libraries:** [Retrofit](https://square.github.io/retrofit/), [Gson](https://github.com/google/gson), [Glide](https://bumptech.github.io/glide/)
+- **Android:** [connect to the network](https://developer.android.com/develop/connectivity/network-ops/connecting), [`Manifest.permission.INTERNET`](https://developer.android.com/reference/android/Manifest.permission#INTERNET), [`LiveData`](https://developer.android.com/reference/androidx/lifecycle/LiveData), [ViewModel overview](https://developer.android.com/topic/libraries/architecture/viewmodel), [`AndroidViewModel`](https://developer.android.com/reference/androidx/lifecycle/AndroidViewModel), [binding adapters](https://developer.android.com/topic/libraries/data-binding/binding-adapters), [`SwipeRefreshLayout`](https://developer.android.com/reference/androidx/swiperefreshlayout/widget/SwipeRefreshLayout), [`GridLayoutManager`](https://developer.android.com/reference/androidx/recyclerview/widget/GridLayoutManager), [`ImageView.ScaleType`](https://developer.android.com/reference/android/widget/ImageView.ScaleType), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge)

@@ -1,6 +1,7 @@
 import argparse
 import re
 import sys
+from collections import Counter
 
 from newsletter_brief.ingest import allowlist
 from newsletter_brief.ingest.gmail_client import fetch_newsletters, load_raw_emails
@@ -8,6 +9,7 @@ from newsletter_brief.parse.redirects import Resolver, resolve_offline
 from newsletter_brief.pipeline import parse_email
 
 LONG_URL = re.compile(r"\((https?://[^)\s]{80,})\)")
+MAX_REASONS_SHOWN = 3
 
 
 def _shorten(text: str) -> str:
@@ -63,6 +65,11 @@ def _daily(args: argparse.Namespace) -> None:
     print(f"\n{len(items)} articles in the digest ({len(report.items)} newly triaged) in {report.seconds:.0f}s | skipped {dict(report.skipped) or 'none'} | "
           f"model errors {len(report.llm_errors)} | feed errors {report.feed_errors or 'none'} | usage {report.usage}")
     print(f"wrote data/out/{stem}.md and .json")
+    if report.llm_errors:  # the count alone hides the cause; show each distinct reason once
+        print(f"\n{len(report.llm_errors)} model calls failed. Reasons (first {MAX_REASONS_SHOWN} distinct):")
+        for reason, n in Counter(msg for _, msg in report.llm_errors).most_common(MAX_REASONS_SHOWN):
+            print(f"  x{n}: {reason}")
+        print("These articles were not marked as seen, so the next run tries them again.")
 
 
 def _eval(args: argparse.Namespace) -> None:

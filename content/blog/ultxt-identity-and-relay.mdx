@@ -1,0 +1,432 @@
+---
+title: "ultxt, part 2: a PIN from a public key, a relay anyone could listen to, and fixing both"
+description: "Part 2 of Building ultxt. The identity code makes an Ed25519 key pair on the phone and turns its public key into a six-character PIN. Run 100,000 times on an Android 17 emulator, half the PINs lost a character and nineteen were shared. The readme's relay server, run on localhost, didn't compile as written, then answered queued for messages it dropped, let anyone listen as any PIN, and let anyone replace a PIN's keys. Both are fixed and tested on a local copy."
+date: "2026-12-07"
+section: "app-development"
+series: "building-ultxt"
+seriesOrder: 2
+tags: ["Android", "Kotlin", "Cryptography", "Ktor", "WebSockets", "ultxt"]
+---
+
+[Part 1](/blog/ultxt-plan-and-skeleton) got the ultxt repo to build and launch. This part runs the plumbing underneath. The readme's Phase 2 has four steps: **an identity** (a key pair made on the phone, and a PIN made from it), **a seed phrase** to restore that identity on a new phone, **a relay server** that passes sealed messages between PINs, and **the encrypted message flow** on top, using the Signal Protocol's library. Only the first step is in the repo. The relay is short enough to run as the readme gives it, so I did, on my own machine.
+
+ultxt is my own project; I started learning app development on Udemy, with the apps in [Android, one app at a time](/blog/series/android-apps). The repo is [github.com/vineetganti/project_ultxt](https://github.com/vineetganti/project_ultxt).
+
+<Callout type="note" title="TL;DR">
+
+- **Identity:** ✅ the repo's `KeyManager` made a key pair and a PIN, `9Z·K8·VD`, and after a restart the same PIN came back from encrypted storage.
+- **The PIN rule:** the first 4 bytes of the key's SHA-256, written in base 36. About half of all 4-byte numbers need 7 base-36 characters, and the code keeps 6. ✅ Of 100,000 keys on the emulator, 49,141 lost a character, 50,588 PINs started with "1", and 19 PINs were shared by two keys, where an even spread would give about 2.
+- **What that costs:** at the emulator's measured 15,000 keys a second on one thread, finding a key for almost any PIN starting with "1" takes about 2 hours of computing. With a fair six-character PIN it's about 39 hours. Either way, a PIN is an address, not a proof of who you are.
+- **The seed phrase:** 📘 the identity is made from random bytes, and the phrase from different random bytes later, so the readme's own check, "The same PIN should appear", can't pass.
+- **The relay, as written:** ✅ it didn't compile (two missing imports). With those added: ✅ a message for a PIN nobody was listening as got `{"status":"queued"}` and was never delivered. ✅ Two connections claiming one PIN both received its message. ✅ Anyone could replace a PIN's prekey bundle, and fetching a bundle never used up its one-time keys.
+- **The messaging step:** 📘 it uses two classes the readme never defines, the envelope carries no sender for `decrypt(senderPin, …)`, and libsignal's `PreKeyBundle` needs eight values where the relay stores four.
+- **The fix, tested on a local copy:** a PIN from the first 8 bytes modulo 36⁶ (✅ 2,758 PINs starting with "1", one shared), and a relay with a mailbox per PIN, a signed challenge before listening, signed prekey uploads and one-time keys handed out once (✅ every check passed). The repo on GitHub is unchanged.
+
+</Callout>
+
+<Callout type="info" title="Building ultxt">
+
+1. [The plan and the skeleton](/blog/ultxt-plan-and-skeleton): a 2,330-line build guide, a 246-line repo, and three stops before the app ran.
+2. **Identity and relay** (this post): a PIN made from a public key, a relay server anyone could listen to, and fixing both.
+3. [The MVP screens](/blog/ultxt-mvp-screens): the guide's seven screens pasted in and run, a black screenshot, and buttons that did nothing.
+
+Each post builds what the readme gives, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only.
+
+</Callout>
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+The app ran on the same Pixel 4a emulator with **Android 17 (API 37)** as in [part 1](/blog/ultxt-plan-and-skeleton), built with Gradle 9.3.1 and Android Studio's JDK (OpenJDK 21.0.10). The relay ran on the same Windows 11 machine as a plain Kotlin JVM program on `localhost:8080`, tested with a small client in Node.js 24.21.0 that used `fetch`, `WebSocket` and Node's own Ed25519.
+
+- **✅ ran:** built and run on 6 and 7 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The identity runs used a test screen that replaced `MainActivity` on a local branch: it calls the repo's `KeyManager`, shows the PIN, and with an extra on the launch intent, derives PINs for 100,000 fresh keys with the repo's own private `derivePinFromPublicKey`. Everything was tested on a local copy, not pushed. The repo on GitHub is unchanged, and the relay isn't in it.
+
+</Callout>
+
+## The goal: an address with nothing behind it
+
+The point of the identity is that it says nothing about you. The phone makes a key pair, keeps the secret half, and shows a PIN worked out from the public half. You hand the PIN out like a phone number, but it isn't tied to a SIM, an email or a name. The relay is meant to know even less. In the readme's words:
+
+> The server should know nothing useful. No identities, no message content, no metadata beyond "deliver this opaque blob to this PIN." If the server is breached, the attacker gets useless garbage.
+
+<Callout type="analogy" title="A mail room of numbered lockers">
+
+Think of the relay as a mail room. As the readme writes it, the clerk reads each letter's locker number aloud once and hands it to whoever is standing there saying "that's me". If nobody is there, the letter goes in the bin, and nobody is asked for ID. After the fix, each number has a locker that holds letters until its owner comes, and the locker only opens for someone who can sign a fresh note with the key the number was made from.
+
+</Callout>
+
+## Setup
+
+Phase 2 in the readme, and what exists of it:
+
+| Step | What it is | In the repo? |
+|---|---|---|
+| 1 Identity | `KeyManager` and `IdentityStore` | yes, identical to the readme |
+| 2 Seed phrase | `SeedPhrase.kt`, 24 words with BIP39 | no, and its library isn't published (part 1) |
+| 3 Relay server | `Main.kt` in a separate Ktor project | no; built from the readme for this post |
+| 4 Encrypted message flow | Room with SQLCipher, three DAOs, `MessageEncryptor` with libsignal | no |
+
+For the relay, the readme says "In Android Studio: **File → New → New Project → No Activity → Kotlin**" and gives the dependencies. That template makes an Android app, not a server. 📘 I made a plain Kotlin JVM project instead: Kotlin 2.2.10, Gradle's `application` plugin, Maven Central, and the readme's four Ktor 2.3.7 lines (`ktor-server-netty`, `ktor-server-websockets`, `ktor-server-content-negotiation`, `ktor-serialization-gson`). The readme doesn't give those other parts, so I chose them.
+
+## The ideas, shown on this code
+
+### A key pair made on the phone
+
+`KeyManager.generateIdentity()` asks libsodium for a signing key pair: Ed25519, a 32-byte public key and a 64-byte secret key. The [libsodium docs](https://doc.libsodium.org/public-key_cryptography/public-key_signatures) describe the call: "The crypto_sign_keypair() function randomly generates a secret key and a corresponding public key." Then it derives the PIN, saves both keys and zeroes its copy of the secret.
+
+```kotlin title="identity/KeyManager.kt (from the repo, shortened)"
+fun generateIdentity(): IdentityResult {
+    val keyPair = sodium.cryptoSignKeypair()
+    val publicKey = keyPair.publicKey.asBytes
+    val secretKey = keyPair.secretKey.asBytes
+
+    val pin = derivePinFromPublicKey(publicKey)
+
+    // Persist public details; private key goes to encrypted store
+    identityStore.savePublicIdentity(publicKey, pin)
+    identityStore.savePrivateKey(secretKey)
+
+    // Zero out the local copy of the secret immediately
+    secretKey.fill(0)
+
+    return IdentityResult(pin = pin, publicKey = publicKey)
+}
+```
+
+### Encrypted preferences
+
+`IdentityStore` keeps the keys and the PIN in `EncryptedSharedPreferences`, from AndroidX's security-crypto library. Its values are encrypted with a key that lives in the Android Keystore. The repo uses version 1.1.0-alpha06. Since then, the [release notes](https://developer.android.com/jetpack/androidx/releases/security) for 1.1.0-alpha07 (April 2025) say: "Deprecated all APIs in favour of existing platform APIs and direct use of Android Keystore." 📘 It still works, as the run below shows, but new code shouldn't start on it.
+
+### A PIN from the public key
+
+```kotlin title="identity/KeyManager.kt, the PIN rule (from the repo)"
+private fun derivePinFromPublicKey(publicKey: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(publicKey)
+
+    // Take first 4 bytes = 32 bits — produces ~6 char base36 string
+    val asBigInt = java.math.BigInteger(1, digest.copyOfRange(0, 4))
+    val base36 = asBigInt.toString(36).uppercase().padStart(6, '0')
+
+    // Format as XX·XX·XX
+    val a = base36.substring(0, 2)
+    val b = base36.substring(2, 4)
+    val c = base36.substring(4, 6)
+    return "$a·$b·$c"
+}
+```
+
+Base 36 uses the digits and the letters A to Z, so six characters can count to 36⁶ = 2,176,782,336. Four bytes count to 4,294,967,295, nearly twice as far. The comment says "~6 char", and that "~" is the problem the run below measures.
+
+### A seed phrase
+
+A seed phrase is a list of ordinary words that encodes random bytes, so a person can write it down. [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki) turns the words into a seed with PBKDF2: "The iteration count is set to 2048 and HMAC-SHA512 is used as the pseudo-random function", giving 64 bytes. The readme's `SeedPhrase.deriveIdentityFromPhrase` takes the first 32 bytes and calls libsodium's `cryptoSignSeedKeypair`, because, as libsodium's docs put it, "the key pair can also be deterministically derived from a single key seed". Same words, same seed, same key pair, same PIN.
+
+### A relay, and prekey bundles
+
+The relay has four endpoints. `POST /prekeys` stores a PIN's **prekey bundle**, the public keys someone needs to start an encrypted conversation with that PIN while it's offline. `GET /prekeys/{pin}` hands the bundle out. `POST /send` takes a sealed envelope, `{toPin, ciphertext}`. A WebSocket at `/listen/{pin}` receives envelopes addressed to that PIN.
+
+The bundle is the Signal Protocol's X3DH key agreement. Its [specification](https://signal.org/docs/specifications/x3dh/) asks two things of the server and the client that matter here: "The server should provide one of Bob's one-time prekeys if one exists, and then delete it", and "Alice verifies the prekey signature and aborts the protocol if verification fails."
+
+## What the emulator and the relay showed
+
+### The identity works, and persists
+
+![Two screenshots of the local identity test screen. Left: New identity, PIN: 9Z·K8·VD. Right: after closing and reopening the app, Saved identity, PIN: 9Z·K8·VD.](/images/app-development/building-ultxt/ultxt-identity-and-relay/identity.webp)
+
+✅ The first launch made a new identity with the PIN `9Z·K8·VD`, eight characters with the dots. After the app was closed and opened again, `hasIdentity()` was true and the same PIN came back from the encrypted preferences.
+
+### Half the PINs lose a character
+
+```text title="adb logcat, 100,000 keys through the repo's PIN rule (✅)" output
+keys: 100000 in 6798 ms; base36 longer than 6: 49141; PINs starting with 1: 50588
+distinct PINs: 99981; PINs shared by 2+ keys: 19; keys with a shared PIN: 38
+examples: 6O·75·X0 1W·U7·G2 1A·NI·QO 1A·Z5·AH 7X·YX·52 CR·LK·U2
+```
+
+![How a public key becomes a PIN. The 32-byte Ed25519 public key is hashed with SHA-256, and the first 4 bytes are read as a number from 0 to 4,294,967,295. Written in base 36, a number below 36 to the 6th, 2,176,782,336, has at most 6 characters and is padded to 6. A number at or above it has 7 characters, all starting with 1, and the code keeps the first 6, dropping the last. In 100,000 keys made on the emulator, 49,141 took the second path, 50,588 PINs started with 1, and 19 PINs were shared by two keys. After the fix, the first 8 bytes are reduced modulo 36 to the 6th, so every PIN has six characters that count: 2,758 PINs started with 1, about one in 36, and one PIN was shared.](/images/app-development/building-ultxt/ultxt-identity-and-relay/pin.svg)
+
+✅ 49,141 of the 100,000 hashes gave a 4-byte number of 36⁶ or more. Those are seven base-36 characters, and since 2 × 36⁶ is more than 4,294,967,295, all of them start with "1". `substring(0, 6)` keeps the first six and quietly drops the seventh. So:
+
+- ✅ **Half of all PINs start with "1"**: 50,588 of 100,000, where 1 in 36 would be about 2,800.
+- ✅ **PINs are shared more than they should be.** Each PIN that starts with "1" can come from 37 different 4-byte numbers: 36 long ones that lose their last character, plus the one short number that is the same six characters. By the arithmetic, 100,000 keys spread evenly over 36⁶ PINs would share about 2. The uneven split makes it about 22. The run found 19.
+- ✅ **Some characters look alike.** The examples include `6O·75·X0` and `1A·NI·QO`: the letter O and the digit 0, the letter I and the digit 1.
+
+Two people sharing a PIN is rare at this size. The bigger problem is what follows from the PIN being short.
+
+### A PIN is an address, not a proof
+
+To pretend to be someone, you don't need their key, only a key whose PIN matches theirs. You can make keys until one does. The emulator made, hashed and turned into PINs about 15,000 keys a second, on one thread (100,000 in 6.5 to 6.8 seconds). By arithmetic from that rate, not a run:
+
+| Target PIN | Chance per key | Keys needed on average | At 15,000 a second |
+|---|---|---|---|
+| As written, almost any PIN starting with "1" | 37 in 2³² | 116 million | about 2.2 hours |
+| As written, any other PIN | 1 in 2³² | 4.3 billion | about 81 hours |
+| After the fix, any PIN | 1 in 36⁶ | 2.2 billion | about 39 hours |
+
+That's one thread of an emulator. A real attacker would use many cores, and the work splits perfectly between them. So the PIN can only ever be an address. Proving who's at the other end needs the full public key, compared some other way. The X3DH specification is blunt about it: "If authentication is not performed, the parties receive no cryptographic guarantee as to who they are communicating with."
+
+### The seed phrase can't restore this identity
+
+📘 The readme's success check for the seed phrase is:
+
+> 1. Generate an identity and store the PIN (e.g. `K7·W2·9Q`)
+> 2. Generate a seed phrase
+> 3. Clear the storage
+> 4. Run `deriveIdentityFromPhrase()` on the same phrase
+> 5. The same PIN should appear
+
+It can't. Step 1 calls `cryptoSignKeypair()`, which makes the key pair from fresh random bytes. Step 2's `SeedPhrase.generate()` draws a different 32 random bytes and turns those into words. The phrase was never the source of the key, so the key it derives in step 4 is a different key, with a different PIN. For the phrase to restore anything, it has to come first and the key has to be made from it, with `cryptoSignSeedKeypair`. The BIP39 library isn't published (part 1), so this step wasn't built or run.
+
+### The relay as written doesn't compile
+
+```text title="./gradlew installDist, the relay exactly as in the readme (✅)" output
+e: Main.kt:48:30 Unresolved reference 'call'.
+e: Main.kt:50:17 Unresolved reference 'call'.
+e: Main.kt:55:27 Unresolved reference 'call'.
+e: Main.kt:56:30 Type inference failed. The value of the type parameter 'K' must be mentioned in input types (argument types, receiver type, or expected type). Try to specify it explicitly.
+e: Main.kt:57:37 Unresolved reference 'call'.
+e: Main.kt:58:22 Unresolved reference 'call'.
+e: Main.kt:63:32 Unresolved reference 'call'.
+e: Main.kt:65:17 Unresolved reference 'call'.
+e: Main.kt:70:70 Unresolved reference 'close'.
+BUILD FAILED in 24s
+```
+
+Nine errors, two causes: in Ktor 2, `call` and `close` are extension functions that have to be imported. Adding `import io.ktor.server.application.call` and `import io.ktor.websocket.close` fixed all nine, and ✅ the readme's success check passed: `GET /prekeys/test` returned `{"error":"not_found"}`. It returned it with status 200, so a client that checks status codes would read "not found" as success.
+
+### The relay drops, shares and overwrites
+
+```text title="The Node client against the readme's relay (✅, trimmed)" output
+POST /send to AA·BB·CC (no listener) -> 200 {"status":"queued"}
+   after connecting and waiting 3 s, frames received: 0
+POST /send to AA·BB·CC (listener connected) -> 200 {"status":"queued"}
+   frames received now: 1 (sent while online)
+two listeners on DD·EE·FF; POST /send -> 200 {"status":"queued"}
+   first got Zm9yIEREwrdFRcK3RkYgb25seQ==
+   second got Zm9yIEREwrdFRcK3RkYgb25seQ==
+POST /prekeys (owner) -> 200 {"status":"stored"}
+POST /prekeys (someone else, same ownerPin) -> 200 {"status":"stored"}
+   GET -> 200 {"ownerPin":"GG·HH·JJ","identityKey":"attacker-identity-key","signedPreKey":"attacker-spk","oneTimePreKeys":[]}
+GET the same bundle three times -> the same two one-time keys each time
+POST /send with {} -> 200 {"status":"queued"}
+POST /send with 'not json' -> 400
+```
+
+![The relay as the readme writes it, and after the fix. As written, a sent message goes into a shared flow with no memory: if nobody is connected as the recipient's PIN, the relay still answers queued and the message is gone. Anyone can connect as any PIN, and two connections on one PIN both received the message. Anyone can replace a PIN's prekey bundle, and fetching a bundle never uses up its one-time prekeys. After the fix, each PIN has a mailbox that keeps up to 100 messages in memory until the owner connects. To connect, a client must sign 32 random bytes from the relay with the key its PIN comes from; another key was refused with close code 1008. A prekey bundle must be signed the same way or the upload gets 403, and each one-time prekey is handed out once.](/images/app-development/building-ultxt/ultxt-identity-and-relay/relay.svg)
+
+- ✅ **"queued" means "maybe".** The relay emits each envelope into a `MutableSharedFlow(extraBufferCapacity = 100)` with no replay. The [SharedFlow docs](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-shared-flow/) say: "In the absence of subscribers only the most recent `replay` values are stored and the buffer overflow behavior is never triggered and has no effect." With no listener for that PIN, the message reached nobody, and connecting afterwards brought nothing. For a phone that's often offline, that's most messages.
+- ✅ **Anyone can listen as any PIN.** `/listen/{pin}` takes the PIN from the URL and checks nothing. Two connections for `DD·EE·FF` both got its message.
+- ✅ **Anyone can replace a PIN's bundle.** The second upload for `GG·HH·JJ` replaced the first. Whoever uploads last decides which keys senders encrypt to, so they can read what's sent to that PIN.
+- ✅ **One-time keys are never used up.** Three fetches gave the same two keys each time, where X3DH says the server should hand out one and delete it.
+- ✅ **An empty envelope is "queued".** Gson leaves missing fields `null` even when Kotlin declares them non-null, and the relay accepted the envelope without a recipient.
+- ✅ On Windows, the relay's log printed the PIN's middle dot as `�`: `[relay] PIN AA�BB�CC connected`. Only the console's encoding; the URLs and JSON carried it correctly.
+
+### The messaging step can't be built as written
+
+📘 Step 4 is where messages actually get encrypted, with libsignal, and it's the part the readme calls the milestone. Reading it against the relay and the library:
+
+- `MessageEncryptor` takes an `UltxtSignalProtocolStore` and a `RelayClient`. Neither is defined anywhere in the readme.
+- `decrypt(senderPin, rawBytes)` needs the sender's PIN, but the envelope is `{toPin, ciphertext}`. ✅ The test listener received only the ciphertext. The receiver can't know who sent it.
+- `decrypt` tries `PreKeySignalMessage` and falls back to `SignalMessage` on any exception. libsignal knows which kind each message is, through `CiphertextMessage.getType()`, but the envelope doesn't carry it, so the receiver guesses.
+- ✅ libsignal 0.33's `PreKeyBundle` constructor, read with `javap`, takes eight values: three ids, two public keys with an id between them, the signed prekey's signature, and the identity key. A second constructor adds a Kyber key. The relay's bundle has four fields, with no ids and no signature, so a sender can't build what `SessionBuilder.process()` needs, or verify the signature X3DH requires.
+- The PIN comes from the libsodium key, and libsignal has its own identity key. Nothing in the plan links the two, so a bundle could carry any identity key at all.
+
+## The fix, tested on a local copy
+
+### A PIN where every character counts
+
+```diff title="identity/KeyManager.kt"
+-        // Take first 4 bytes = 32 bits — produces ~6 char base36 string
+-        val asBigInt = java.math.BigInteger(1, digest.copyOfRange(0, 4))
++        // Reduce the first 8 bytes to one of 36^6 values, so all six characters count
++        val pinSpace = java.math.BigInteger.valueOf(36).pow(6)
++        val asBigInt = java.math.BigInteger(1, digest.copyOfRange(0, 8)).mod(pinSpace)
+         val base36 = asBigInt.toString(36).uppercase().padStart(6, '0')
+```
+
+Eight bytes reduced modulo 36⁶ always fit in six characters. The leftover bias is tiny: 2⁶⁴ is more than eight billion times 36⁶.
+
+```text title="adb logcat, 100,000 keys through the fixed rule (✅)" output
+keys: 100000 in 6483 ms; …; PINs starting with 1: 2758
+distinct PINs: 99999; PINs shared by 2+ keys: 1; keys with a shared PIN: 2
+examples: 4N·VF·Q4 L0·XD·VJ HC·8N·DP MW·R2·J6 41·RZ·EZ F4·2O·S8
+```
+
+✅ 2,758 PINs started with "1", about 1 in 36, and one PIN was shared, close to the 2 that chance predicts. The change gives every existing identity a different PIN. There are no users, so this is the time to make it.
+
+### A relay that keeps messages and checks keys
+
+The fixed relay is 149 lines, against the readme's 90. The key parts:
+
+```kotlin title="Main.kt after the fix (shortened)"
+// One mailbox per PIN: a message waits here until its owner connects (at most 100 per PIN).
+val mailboxes = ConcurrentHashMap<String, Channel<String>>()
+fun mailboxOf(pin: String) = mailboxes.computeIfAbsent(pin) { Channel(capacity = 100) }
+
+/** The app's PIN rule (after the fix): SHA-256, first 8 bytes mod 36^6, base36, XX·XX·XX. */
+fun pinOf(publicKey: ByteArray): String { /* as in KeyManager */ }
+
+/** True if the key's PIN is [pin] and the signature over [message] checks out with that key. */
+fun owns(pin: String, publicKeyB64: String?, message: ByteArray, signatureB64: String?): Boolean {
+    val publicKey = runCatching { Base64.getDecoder().decode(publicKeyB64) }.getOrNull() ?: return false
+    val signature = runCatching { Base64.getDecoder().decode(signatureB64) }.getOrNull() ?: return false
+    return publicKey.size == 32 && pinOf(publicKey) == pin && verifies(publicKey, message, signature)
+}
+
+// Connect as a PIN: first prove you hold its key by signing a random challenge
+webSocket("/listen/{pin}") {
+    val pin = call.parameters["pin"] ?: return@webSocket close()
+    val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
+    send(Frame.Text(Base64.getEncoder().encodeToString(nonce)))
+    val reply = withTimeoutOrNull(10_000) { incoming.receive() } as? Frame.Text
+    val answer = reply?.let { runCatching { gson.fromJson(it.readText(), ChallengeAnswer::class.java) }.getOrNull() }
+    if (answer == null || !owns(pin, answer.publicKey, nonce, answer.signature)) {
+        close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "not your PIN"))
+        return@webSocket
+    }
+    val job = launch { for (ciphertext in mailboxOf(pin)) send(Frame.Text(ciphertext)) }
+    try { incoming.consumeEach { } } finally { job.cancel() }
+}
+```
+
+- **Sending** checks that `toPin` and `ciphertext` are there (400 otherwise) and puts the ciphertext in the PIN's mailbox, a coroutine `Channel` with room for 100 (429 when full).
+- **Listening** starts with 32 random bytes from the relay. The client signs them with its Ed25519 secret key and sends back its public key and the signature. The relay checks that the key's PIN is the one in the URL and that the signature is valid, using the JDK's built-in Ed25519. Then it delivers the mailbox.
+- **Uploading a bundle** needs the identity key's signature over `ownerPin|identityKey|signedPreKey`, checked the same way (403 otherwise).
+- **Fetching a bundle** returns 404 for an unknown PIN, and hands out one one-time key per fetch, removing it.
+
+```text title="The Node client against the fixed relay, with real Ed25519 keys (✅)" output
+Alice's PIN 32·XI·X3 | Mallory's PIN 1V·HC·22
+1. GET /prekeys/test -> 404 {"error":"not_found"}
+2. POST /send to Alice while she is offline -> 200 {"status":"queued"}
+   Alice connects with her key: [ 'Alice got "sent while offline"' ]
+3. Mallory connects as Alice's PIN with her own key: [ 'Mallory closed: 1008 not your PIN' ]
+   Mallory sends Alice's public key but signs with her own: [ 'Mallory closed: 1008 not your PIN' ]
+4. Mallory uploads a bundle for Alice's PIN -> 403 {"error":"not_your_pin"}
+   Alice uploads her own -> 200 {"status":"stored"}
+   Mallory tries again -> 403 {"error":"not_your_pin"}
+5. GET Alice's bundle, fetch 1 -> one-time keys ["otk1"]
+5. GET Alice's bundle, fetch 2 -> one-time keys ["otk2"]
+5. GET Alice's bundle, fetch 3 -> one-time keys []
+6. POST /send with {} -> 400 {"error":"bad_envelope"}
+   POST /send with 'not json' -> 400 {"error":"bad_envelope"}
+POST /send while connected -> 200 {"status":"queued"}
+received: [ 'sent while online' ]
+```
+
+| | As in the readme | After the fix |
+|---|---|---|
+| Builds | ✅ no, 9 errors | ✅ yes |
+| Message for an offline PIN | ✅ "queued", never delivered | ✅ delivered when the owner connected |
+| Listen as someone else's PIN | ✅ allowed, both got the message | ✅ closed, 1008 "not your PIN" |
+| Replace someone's prekey bundle | ✅ allowed | ✅ 403 |
+| One-time prekeys | ✅ the same ones every fetch | ✅ each handed out once |
+| Unknown PIN | ✅ 200 with an error body | ✅ 404 |
+| Empty envelope | ✅ "queued" | ✅ 400 |
+
+### What the fix doesn't do
+
+- **It doesn't make the PIN a proof.** The challenge proves the client holds *a* key whose PIN is this one. Someone who spends the hours above making keys until one matches would pass it. Only comparing full keys, which X3DH suggests doing by fingerprint or QR code, closes that.
+- **Mailboxes live in memory.** Restarting the relay loses them, as the readme's prekey store already did. Anyone can still send to any PIN, and a mailbox is made for every PIN someone sends to.
+- **The envelope still has no sender**, and the messaging step and the seed phrase aren't built. Those need the Signal store and a published BIP39 library, and the plan's order should change: phrase first, key from the phrase.
+
+## Reproduce this yourself
+
+1. **The identity:** on a branch of [project_ultxt](https://github.com/vineetganti/project_ultxt) with part 1's fixes, have a screen call `KeyManager(IdentityStore(context))`, generate an identity if `hasIdentity()` is false, and show `loadPin()`. Run it twice.
+2. **The PIN statistics:** in the same screen, make 100,000 key pairs with `LazySodiumAndroid(SodiumAndroid()).cryptoSignKeypair()` on a background thread, pass each public key to `derivePinFromPublicKey` (it's private; I used reflection), and count PINs, shared PINs and PINs starting with "1". Then change the rule as in the diff and run it again.
+3. **The relay as written:** make a Kotlin JVM project with the `application` plugin, the readme's four Ktor dependencies and `Main.kt` from the readme. `./gradlew installDist` shows the errors. Add the two imports and run `build/install/<name>/bin/<name>`.
+4. **The tests:** open `http://localhost:8080/prekeys/test`. Then, from Node.js (I used 24, which has `fetch` and `WebSocket` built in), `POST /send` to a PIN, open `new WebSocket("ws://localhost:8080/listen/" + encodeURIComponent(pin))`, and wait. Open two sockets for one PIN and send again. `POST /prekeys` twice for one `ownerPin` and fetch it three times.
+5. **The fixed relay:** for the challenge, make a key with `crypto.generateKeyPairSync("ed25519")`, get its raw 32 bytes from `publicKey.export({ format: "jwk" }).x`, compute its PIN with the fixed rule, and answer the first WebSocket frame with `{ publicKey, signature }`, where the signature is `crypto.sign(null, nonceBytes, privateKey)`.
+
+## Things that can trip you up
+
+| What you see | Why | What to do |
+|---|---|---|
+| `Unresolved reference 'call'` and `'close'` | Ktor 2 has them as extension functions | import `io.ktor.server.application.call` and `io.ktor.websocket.close` |
+| "No Activity" in Android Studio makes an Android project | it's an Android template | make a Kotlin JVM project with the `application` plugin |
+| `{"error":"not_found"}` with status 200 | `call.respond(map)` defaults to 200 | pass `HttpStatusCode.NotFound` |
+| "queued", but nothing arrives | a `SharedFlow` with no replay keeps nothing for absent subscribers | a mailbox per recipient |
+| a non-null Kotlin field is `null` | Gson ignores Kotlin's nullability | declare the fields nullable and check them |
+| Java won't read a raw 32-byte Ed25519 key | `X509EncodedKeySpec` wants the key wrapped | prefix the 12 bytes `30 2a 30 05 06 03 2b 65 70 03 21 00` |
+| the PIN's dot prints as `�` in the relay's log | the Windows console's encoding | only the log; URLs and JSON carry it correctly |
+| PINs with O and 0, I and 1 | base 36 uses every letter | consider a 32-character alphabet without look-alikes |
+
+## What I learned
+
+- **Count, don't eyeball.** One PIN looked fine. 100,000 of them showed that half started with "1", which no single example would.
+- **"About six characters" is a bug.** Whenever a number is cut to fit a string, the cut is where the distribution goes wrong.
+- **A short code can name something, not prove it.** Anything a computer can enumerate in hours can't be the only thing standing between a person and an impostor.
+- **A server that "knows nothing" still has to check something.** Knowing nothing about *who* you are is the goal. Not checking *that* you hold the key for a PIN is a hole.
+- **"queued" is a promise.** An API that answers success for work it then drops is worse than one that fails.
+
+## What I'd do differently
+
+- Make the seed phrase first and derive the key from it, so recovery is possible from day one.
+- Pick a PIN alphabet without look-alike characters, and show the full key fingerprint somewhere people can compare it, as the X3DH specification suggests.
+- Design the relay's bundle from libsignal's `PreKeyBundle`, not the other way round: registration and device ids, the signed prekey's signature, and the one-time key ids.
+- Put the sender, or better a sealed sender certificate, inside the encrypted message, so the receiver knows who wrote it without the relay knowing.
+- Replace `EncryptedSharedPreferences`, which is deprecated, with a key in the Android Keystore that encrypts the secret directly.
+
+## Summary
+
+The identity code works: it makes a key pair on the phone, stores it encrypted, and gives back the same PIN after a restart. The PIN rule doesn't do what its comment says: half the PINs lose a character and start with "1", and shared PINs come about ten times as often as chance predicts. Fixing it is three lines. The readme's relay is a good small Ktor server, and once it compiled it showed the gaps of a first draft: messages for offline phones vanish behind a "queued", and nobody has to prove anything to listen as a PIN or to replace its keys. A mailbox per PIN and a signed challenge fix those, tested with real keys. The messaging step needs more design before it can be built. [Part 3](/blog/ultxt-mvp-screens) runs the screens.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+|---|---|---|
+| Ed25519 key pair | a signing key pair; the public half can be shared | `cryptoSignKeypair()` in `KeyManager` |
+| Hash-derived ID | a short label computed from a public key | the PIN, from SHA-256 |
+| Base 36 | digits and A to Z, 36 symbols | six characters hold 36⁶ values |
+| Birthday collisions | random labels repeat sooner than you'd think | 19 shared PINs as written, 1 after the fix |
+| Seed phrase | words that encode the bytes a key is made from | step 2, which can't restore a random key |
+| Prekey bundle | the public keys that let someone start a session while you're offline | the relay's `/prekeys` |
+| One-time prekeys | used once each, then deleted by the server | never used up as written |
+| SharedFlow | broadcasts to current subscribers; keeps only `replay` values | why "queued" messages vanished |
+| Challenge-response | prove you hold a key by signing fresh random bytes | the fixed `/listen` |
+
+### Test yourself
+
+<details>
+<summary>Why did half the PINs start with "1"?</summary>
+
+The rule reads 4 bytes as a number up to 4,294,967,295 and writes it in base 36. Anything from 36⁶ = 2,176,782,336 up needs seven characters, and since 2 × 36⁶ is more than the largest 4-byte number, all of those seven-character strings start with "1". The code keeps the first six, so about half of all PINs start with "1".
+
+</details>
+
+<details>
+<summary>The relay answered `{"status":"queued"}`. Why did the message never arrive?</summary>
+
+`POST /send` emits the envelope into a `SharedFlow` with no replay, and only connections that are already collecting get it. If nobody is listening as that PIN at that moment, the message is gone, whatever the response said.
+
+</details>
+
+<details>
+<summary>The fixed relay makes a listener sign random bytes. What exactly does that prove, and what doesn't it?</summary>
+
+It proves the client holds the secret key for a public key whose PIN is the one in the URL. It doesn't prove the client is the person you meant, because PINs are short enough that someone can make keys until one has your PIN. That takes hours on one thread, not years.
+
+</details>
+
+<details>
+<summary>Why can't the readme's seed phrase restore the identity `KeyManager` made?</summary>
+
+The identity comes from `cryptoSignKeypair()`, fresh random bytes. The phrase is generated afterwards from different random bytes, so the key derived from it is a different key with a different PIN. The phrase has to come first, and the key has to be made from it.
+
+</details>
+
+<details>
+<summary>The relay stores a prekey bundle with four fields. Why isn't that enough for libsignal?</summary>
+
+libsignal's `PreKeyBundle` needs eight values: a registration id, a device id, the one-time prekey and its id, the signed prekey and its id, the signed prekey's signature, and the identity key. Without the ids, the sender can't build the bundle, and without the signature it can't do what X3DH requires: verify the prekey signature and stop if it fails.
+
+</details>
+
+## Sources
+
+- **The project:** [vineetganti/project_ultxt](https://github.com/vineetganti/project_ultxt), its `readme.md` (Phase 2) and `identity/` files.
+- **Cryptography:** [libsodium public-key signatures](https://doc.libsodium.org/public-key_cryptography/public-key_signatures), [the X3DH key agreement protocol](https://signal.org/docs/specifications/x3dh/), [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki), [libsignal](https://github.com/signalapp/libsignal)
+- **Android:** [security-crypto release notes](https://developer.android.com/jetpack/androidx/releases/security)
+- **Kotlin and Ktor:** [`SharedFlow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-shared-flow/), [Ktor WebSockets](https://ktor.io/docs/server-websockets.html)
+- **Node.js:** [`crypto.generateKeyPairSync` and `crypto.sign`](https://nodejs.org/api/crypto.html)

@@ -1,0 +1,471 @@
+---
+title: "Contacts manager: Room, a ViewModel, and a Save button that opened a second list"
+description: "Part 6 of Android, one app at a time. A Java contacts app built in layers: Room for storage, a Repository with a background thread, a ViewModel with LiveData, and two-way data binding. I built it again and ran it on an Android 17 emulator, read the SQL that Room generates, and found three bugs: Save stacks a second list on top of the form, saving that old form stores a duplicate, and an erased name passes the empty check."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 6
+tags: ["Android", "Java", "Room", "MVVM", "LiveData", "Data Binding"]
+---
+
+This is the first app in the series that keeps its data. It is a list of contacts, each a name and an email. A plus button opens a form, Save adds the contact, and a swipe to the left deletes one. The contacts are kept in a SQLite database on the phone, so they are still there after the app is closed.
+
+The app is small, but it is built the way bigger Android apps are: in **layers**. The screens never touch the database. They talk to a ViewModel, the ViewModel talks to a Repository, and the Repository talks to Room, the library that wraps SQLite. Most of this post is about why each layer is there and what it does.
+
+I built it while following **Abbass Masri's Android course (Master Coding)** on Udemy, where I started learning Android. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/ContactsManagerApp](https://github.com/vineetganti/ContactsManagerApp), with a readme that walks through every file. This post follows the readme's order, but first I built the app again and used it on an emulator. That run found three bugs the readme doesn't mention. It also corrects three of the readme's explanations.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** Java, Room 2.8.4, lifecycle 2.10.0, data binding. ✅ Adding, listing and swiping work, and the contacts survive a force-stop and a relaunch.
+- **The layers:** Activity → `MyViewModel` → `Repository` → `ContactDAO` → `contacts_db`. Writes run on one background thread. Reads come back as a `LiveData` list that Room refreshes whenever the table changes.
+- **Bug 1, the back stack:** Save calls `startActivity(MainActivity)` instead of going back. ✅ After one save the stack was *list, form, list*, and Back showed the old form, still filled in.
+- **Bug 2, a duplicate:** ✅ saving that old form again stored the same contact as row 2. The form still holds the same object with `id` 0, and Room treats 0 as "no id yet".
+- **Bug 3, an erased name:** the check only refuses `null`. ✅ Typing a letter and deleting it leaves `""`, and the app saved a contact with a blank name.
+- **Three readme corrections:** Room doesn't use reflection (✅ the generated code calls the getters). The observer that runs before the adapter exists is safe because LiveData waits for the STARTED state (📘), not because the query is asynchronous. And changing the object doesn't update the form, because `Contacts` isn't observable (📘).
+- **The fix,** tested on a local copy: `finish()` instead of `startActivity`, trimmed fields, and one layout inflation instead of two. ✅ One save leaves one row and only the list on the stack, and a name of spaces is refused.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. **Contacts manager** (this post): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+The setup is the same as in [part 1](/blog/android-currency-converter): Gradle 9.3.1, Android Gradle Plugin 9.1.1 and Android Studio's OpenJDK 21.0.10 on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**. Claude Code drove the emulator through `adb`. It read the screen with `uiautomator dump`, read the back stack with `dumpsys activity activities`, and copied the database file off the emulator to query it with Python's `sqlite3`.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The test contact is the made-up "Ada Lovelace, ada@example.com". The fixes were made and tested on a local copy, and the repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: a list that survives a restart
+
+![Three screenshots. Left: the empty list with a plus button. Middle: the form, with the name Ada Lovelace and the email ada@example.com typed in, above a button that says Add Contact to ROOM DB. Right: the list with one contact.](/images/app-development/android-apps/android-contacts-manager/add-a-contact.webp)
+
+✅ One contact added through the form shows up in the list. After `adb shell am force-stop` and a relaunch, the list still had the same rows, so they came from the database and not from memory.
+
+## How the layers fit
+
+The readme compares the app to a restaurant. The customer (the screen) talks to the waiter (the ViewModel), the waiter talks to the kitchen (the Repository), and the kitchen fetches from the pantry (the database). None of them needs to know how the others work.
+
+![The layers of the Contacts app. Two screens, AddNewContactActivity (the form) and MainActivity (the list, with swipe to delete), each talk only to their own MyViewModel. MyViewModel calls Repository, which runs writes on one background thread. Repository calls ContactDAO, whose SQL Room generates, and ContactDAO reads and writes contacts_db, a SQLite file. Reads come back as one LiveData list that ContactDAO hands up to MainActivity; Room re-runs the query whenever the table changes.](/images/app-development/android-apps/android-contacts-manager/layers.svg)
+
+| File | Layer | Its job |
+| --- | --- | --- |
+| `MainActivity`, `MainActivityClickHandlers` | Screen | Show the list, open the form, swipe to delete |
+| `AddNewContactActivity`, `AddNewContactClickHandler` | Screen | The form and its Save button |
+| `MyAdapter` | Screen | Turn the list of contacts into rows |
+| `MyViewModel` | ViewModel | Hold the `LiveData` list; pass adds and deletes on |
+| `Repository` | Data | Run writes off the main thread; hand out the query |
+| `ContactDAO`, `ContactDatabase`, `Contacts` | Room | The SQL, the database object and the table's shape |
+
+One detail isn't in the readme: each screen gets its **own** `MyViewModel`. Both activities call `new ViewModelProvider(this)`, and 📘 the ViewModel guide says a ViewModel "is then scoped to the Lifecycle of the `ViewModelStoreOwner`" that you pass in, which here is the activity. The two instances share data only through the single database and the `LiveData` it produces.
+
+## Room: the entity, the DAO and the database
+
+Room has three parts, and this app has one of each.
+
+```java title="Contacts.java: the entity, one class for one table"
+@Entity(tableName = "contacts_table")
+public class Contacts {
+    @ColumnInfo
+    @PrimaryKey(autoGenerate = true)
+    private int id;
+
+    @ColumnInfo(name = "contact_name")
+    private String name;
+
+    @ColumnInfo(name = "contact_email")
+    private String email;
+
+    // two constructors, getters and setters
+}
+```
+
+```java title="ContactDAO.java: the operations, as an interface"
+@Dao
+public interface ContactDAO {
+    @Insert
+    void insert(Contacts contact);
+
+    @Delete
+    void delete(Contacts contact);
+
+    @Query("SELECT * FROM contacts_table")
+    LiveData<List<Contacts>> getAllContacts();
+}
+```
+
+```java title="ContactDatabase.java: one database object for the whole app"
+@Database(entities = {Contacts.class}, version = 1)
+public abstract class ContactDatabase extends RoomDatabase {
+    public abstract ContactDAO getContactDAO();
+
+    private static ContactDatabase dbInstance;
+
+    public static synchronized ContactDatabase getInstance(Context context) {
+        if (dbInstance == null) {
+            dbInstance = Room.databaseBuilder(context.getApplicationContext(),
+                            ContactDatabase.class, "contacts_db")
+                    .fallbackToDestructiveMigration()
+                    .build();
+        }
+        return dbInstance;
+    }
+}
+```
+
+The database is a **singleton**: the first call creates it, and every later call returns the same object. `synchronized` stops two threads from creating two databases at the same moment. 📘 The Room guide recommends exactly this: "If your app runs in a single process, you should follow the singleton design pattern when instantiating an `AppDatabase` object." `fallbackToDestructiveMigration()` means that if the version number goes up and no migration is written, Room deletes the data and starts again. That's fine for a learning app. 📘 Since Room 2.7, the form without arguments is deprecated in favour of `fallbackToDestructiveMigration(boolean dropAllTables)`.
+
+### What Room actually generated
+
+You write the interface, and Room's annotation processor writes the class behind it while the app compiles. ✅ After the build, `ContactDAO_Impl.java` and `ContactDatabase_Impl.java` were under `app/build/generated/ap_generated_sources/debug/out/`. They contain this SQL:
+
+```text title="Strings from the generated classes (✅)" output
+INSERT OR ABORT INTO `contacts_table` (`id`,`contact_name`,`contact_email`) VALUES (nullif(?, 0),?,?)
+DELETE FROM `contacts_table` WHERE `id` = ?
+SELECT * FROM contacts_table
+CREATE TABLE IF NOT EXISTS `contacts_table` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `contact_name` TEXT, `contact_email` TEXT)
+```
+
+Four things are worth reading in there:
+
+- **`nullif(?, 0)`.** If the object's `id` is 0, Room sends `NULL`, and SQLite picks the next id. 📘 The `PrimaryKey` reference says that with `autoGenerate`, "`Insert` methods treat `0` as not-set while inserting the item." This line is the key to bug 2.
+- **`DELETE ... WHERE id = ?`.** `@Delete` finds the row by its primary key alone. The name and email don't matter.
+- **`AUTOINCREMENT`.** SQLite keeps the largest id ever used in a table called `sqlite_sequence`, and never hands out a smaller one again (📘 SQLite's autoincrement page). ✅ After I deleted row 3, `sqlite_sequence` still said 3, so the next contact would get id 4.
+- **No reflection.** The readme says Room "uses reflection to read and write field values". ✅ The generated code calls the methods directly, for example `statement.bindText(2, entity.getName())` when inserting and `_item.setName(_tmpName)` when reading. That's why the entity needs getters and setters, and it's also why mistakes show up at compile time: 📘 "Room validates SQL queries at compile time."
+
+## The Repository: one background thread
+
+```java title="Repository.java (shortened)"
+public Repository(Application application) {
+    ContactDatabase contactDatabase = ContactDatabase.getInstance(application);
+    this.contactDAO = contactDatabase.getContactDAO();
+    executor = Executors.newSingleThreadExecutor();   // background work
+    handler = new Handler(Looper.getMainLooper());    // created, never used
+}
+
+public void addContact(Contacts contact) {
+    executor.execute(() -> contactDAO.insert(contact));   // the original uses a Runnable class
+}
+
+public LiveData<List<Contacts>> getAllContacts() {
+    return contactDAO.getAllContacts();
+}
+```
+
+The main thread draws the screen and handles touches, so a slow database write there would freeze the app. 📘 Room enforces this: "To prevent queries from blocking the UI, Room doesn't support database access on the main thread." You can only switch that off with `allowMainThreadQueries()` on the builder. So writes go to `newSingleThreadExecutor()`, one background thread that runs tasks in order. Reads don't need it, because a query that returns `LiveData` runs off the main thread already. The readme says the `Handler` is there for teaching and is never used, and that's right.
+
+## The ViewModel and LiveData
+
+`MyViewModel` extends `AndroidViewModel` rather than `ViewModel`, because the Repository needs the `Application` to open the database. It holds the `LiveData` list and passes adds and deletes to the Repository. 📘 A ViewModel outlives its activity across a configuration change such as a rotation, which is the part 1 problem solved.
+
+**LiveData** is a value you can watch. 📘 Room's observable queries "emit new values whenever the referenced tables change", so the list screen asks once and then gets every new version of the table:
+
+```java title="MainActivity.java: the observer"
+viewModel.getAllContacts().observe(this, new Observer<List<Contacts>>() {
+    @Override
+    public void onChanged(List<Contacts> contacts) {
+        contactsArrayList.clear();
+        for (Contacts c : contacts) {
+            contactsArrayList.add(c);
+        }
+        myAdapter.notifyDataSetChanged();
+    }
+});
+
+// Adapter
+myAdapter = new MyAdapter(contactsArrayList);   // created only after the observer
+```
+
+✅ After a save or a swipe the list changed without any refresh code.
+
+**Correction: why the observer doesn't crash.** The observer uses `myAdapter`, but `myAdapter` is created a few lines *later*. The readme says this works because "ROOM's query runs asynchronously and posts back after `onCreate()` finishes". The query is asynchronous, but that isn't what makes it safe. 📘 LiveData counts an observer as active only "if its lifecycle is in the STARTED or RESUMED state", and it only notifies active observers. While `onCreate()` runs, the activity hasn't reached STARTED, so nothing can be delivered until `onStart()`, and by then the adapter exists. That holds even if the data were already loaded. Moving the adapter above the observer would still be clearer.
+
+## Data binding: two-way into one object
+
+The form's fields are bound straight to a `Contacts` object:
+
+```xml title="activity_add_new_contact.xml (the bindings)"
+<EditText android:id="@+id/editText"
+    android:text="@={contact.name}"
+    android:hint="Enter Name" ... />
+
+<EditText android:id="@+id/emailEDT"
+    android:text="@={contact.email}"
+    android:hint="Enter Email" ... />
+
+<Button android:id="@+id/submit"
+    android:onClick="@{clickHandler::onSubmitBtnClicked}" ... />
+```
+
+📘 "The `@={}` notation, which importantly includes the "=" sign, receives data changes to the property and listen to user updates at the same time." Each keystroke calls `contact.setName(...)`, and the Save handler reads the same object. The list rows use the one-way form, `@{contact.name}`.
+
+![Two-way data binding in the add-contact form. The name field's text is bound with @={contact.name}, so each keystroke calls setName on one Contacts object. The Save button's handler reads the same object with getName. The original check only refused null. A field left untouched is null and was refused with the toast Fields cannot be empty. A field where x was typed and then deleted holds an empty string, which is not null, so the app saved a contact with a blank name. A field of spaces also passes a null check; the fix trims both fields and refuses empty strings.](/images/app-development/android-apps/android-contacts-manager/two-way-binding.svg)
+
+**Correction: the other direction.** The readme says that "when 'contacts' changes, the TextViews update automatically." That needs one more step. 📘 The two-way guide says: "In order to react to changes in the backing data, you can make your layout variable an implementation of `Observable`, usually `BaseObservable`, and use a `@Bindable` annotation." `Contacts` is a plain class, so here the data only flows from the field into the object. Code that changed the object later wouldn't update the form.
+
+**A double inflation.** Both activities call `setContentView(R.layout...)` and then `DataBindingUtil.setContentView(this, R.layout...)` with the same layout. 📘 The second call "Set[s] the Activity's content view to the given layout and return[s] the associated binding", so it builds the whole layout again and replaces the first one. Nothing breaks, but the first inflation is wasted work. The fix removes it.
+
+## The list: RecyclerView, adapter and swipe
+
+`MyAdapter` inflates `contact_list_item.xml` with `DataBindingUtil.inflate` in `onCreateViewHolder`, and in `onBindViewHolder` it only calls `holder.contactListItemBinding.setContact(currentContact)`. The binding fills both text views. A RecyclerView reuses row views as you scroll, so creating a row and filling it are two separate steps.
+
+Swipe to delete is an `ItemTouchHelper`. 📘 Its reference describes it as "a utility class to add swipe to dismiss and drag & drop support to RecyclerView". `SimpleCallback(0, ItemTouchHelper.LEFT)` allows no dragging and only left swipes. `onSwiped` looks up the contact at the swiped position and deletes it through the ViewModel. 📘 `getAdapterPosition()` is deprecated, and `getBindingAdapterPosition()` replaces it.
+
+✅ I swiped the third row to the left. The list dropped to two rows, the database kept rows 1 and 2, and `sqlite_sequence` stayed at 3.
+
+📘 Three things in the code are never used: the `contactDatabase` field in `MainActivity`, the `Handler` in the Repository, and two extras, `"name"` and `"Email"`, that Save puts on the intent and nothing reads.
+
+## What the emulator showed
+
+### Bug 1: Save opens a second list
+
+The readme says Save "navigates back to MainActivity". It actually starts a new one:
+
+```java title="AddNewContactClickHandler.java (original)"
+myViewModel.addNewContact(contact);
+Intent i = new Intent(view.getContext(), com.example.contactsmanagerapp.MainActivity.class);
+i.putExtra("name", contact.getName());
+i.putExtra("Email", contact.getEmail());
+context.startActivity(i);
+```
+
+✅ I read the app's back stack with `adb shell dumpsys activity activities`, keeping only the app's `Hist #` lines. The top of the stack is listed first:
+
+```text title="The back stack, read with dumpsys (✅)" output
+stack after one save (top first): MainActivity AddNewContactActivity MainActivity
+after Back, on screen: text="Ada Lovelace" text="Add Contact to ROOM DB"
+stack: AddNewContactActivity MainActivity
+```
+
+![The back stack before and after the fix, top of the stack at the top. Before: tapping plus puts the form on top of the list. Saving calls startActivity, which puts a second list on top, so the stack is list, form, list. Pressing Back removes the new list and shows the old form, still filled in with Ada Lovelace; saving it again stores a second row. After the fix: tapping plus gives form on list, saving calls finish, which removes the form so only the list is left, and Back from the list leaves the app.](/images/app-development/android-apps/android-contacts-manager/back-stack.svg)
+
+**Why:** the activities use the default launch mode. 📘 The tasks and back stack guide says the system then "creates a new instance of the activity in the task it was started from", and "a new instance of that activity is created and pushed onto the stack, rather than bringing any previous instance of the activity to the top." Nothing finishes the form, so it stays under the new list with its fields still filled in. 📘 "When the user performs the back action, the current activity is popped from the top of the stack and destroyed", so Back removes the new list and you land on the old form.
+
+![Three screenshots. Left: after pressing Back, the form is showing again with Ada Lovelace and ada@example.com still in it. Middle: the list after saving that form again, with two identical Ada Lovelace rows. Right: the list after saving a form whose name was typed and erased: a third card with no name, only blank@example.com.](/images/app-development/android-apps/android-contacts-manager/back-stack-bug.webp)
+
+### Bug 2: the old form saves a duplicate
+
+✅ On that old form I tapped Save again. The list showed two identical rows, and the database agreed:
+
+```text title="contacts_db, copied off the emulator and read with sqlite3 (✅)" output
+schema: CREATE TABLE `contacts_table` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `contact_name` TEXT, `contact_email` TEXT)
+rows (id, contact_name, contact_email):
+   (1, 'Ada Lovelace', 'ada@example.com')
+   (2, 'Ada Lovelace', 'ada@example.com')
+   (3, '', 'blank@example.com')
+sqlite_sequence: (3,)
+```
+
+**Why:** the form keeps one `Contacts` object for its whole life, and Save inserts that object. `insert` returns nothing, and ✅ the generated insert code never calls `setId`, so the object's `id` stays 0 after the first save. On the second save Room sends `nullif(0, 0)`, which is `NULL`, and SQLite gives the same name and email a new id, 2. Row 3 is bug 3.
+
+### Bug 3: an erased name passes the check
+
+```java title="The original check"
+if (contact.getName() == null || contact.getEmail() == null) {
+    Toast.makeText(context, "Fields cannot be empty", Toast.LENGTH_SHORT).show();
+}
+```
+
+![The bottom of the empty form after tapping Save, with the toast Fields cannot be empty.](/images/app-development/android-apps/android-contacts-manager/empty-fields-toast.webp)
+
+✅ With both fields untouched, the toast appears, because nothing has called `setName` and the field is still `null`. But two-way binding writes on every change. ✅ I typed `x` in the name, deleted it, and entered `blank@example.com`. The name was now `""`, the empty string, which isn't `null`. The check passed, and row 3 above has an empty name. The readme suggested checking `trim().isEmpty()` because a single space would get through, and it was right. A deleted letter gets through as well.
+
+## The fix, tested on a local copy
+
+On a scratch branch of my clone. Nothing was pushed.
+
+```diff title="AddNewContactClickHandler.java"
++import android.app.Activity;
+ import android.content.Context;
+-import android.content.Intent;
+ ...
+ public void onSubmitBtnClicked(View view) {
+-    if (contact.getName() == null || contact.getEmail() == null){
++    String name = contact.getName() == null ? "" : contact.getName().trim();
++    String email = contact.getEmail() == null ? "" : contact.getEmail().trim();
++    if (name.isEmpty() || email.isEmpty()){
+         Toast.makeText(context, "Fields cannot be empty", Toast.LENGTH_SHORT).show();
+     }
+     else {
+-        myViewModel.addNewContact(contact);
+-        Intent i = new Intent(view.getContext(), com.example.contactsmanagerapp.MainActivity.class);
+-        i.putExtra("name", contact.getName());
+-        i.putExtra("Email", contact.getEmail());
+-        context.startActivity(i);
++        myViewModel.addNewContact(new Contacts(name, email));
++        // Go back to the list that is already on the back stack instead of starting a new one.
++        ((Activity) context).finish();
+     }
+ }
+```
+
+```diff title="MainActivity.java and AddNewContactActivity.java"
+ super.onCreate(savedInstanceState);
+-setContentView(R.layout.activity_main);   // and activity_add_new_contact in the form
+ mainBinding = DataBindingUtil.setContentView(this, R.layout.activity_main);
+ ...
+-Contacts c = contactsArrayList.get(viewHolder.getAdapterPosition());
++Contacts c = contactsArrayList.get(viewHolder.getBindingAdapterPosition());
+```
+
+`finish()` closes the form, and the list that was already underneath comes back. Saving a new `Contacts` built from the trimmed text means the bound object is never inserted, so no object can be saved twice. Casting `context` to `Activity` works because the handler is created with the activity itself (`this`).
+
+![Two screenshots of the fixed app. Left: the list with one Ada Lovelace row after saving. Right: the form, with a name made only of spaces and the email blank@example.com, showing the toast Fields cannot be empty.](/images/app-development/android-apps/android-contacts-manager/after-the-fix.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Back stack after one save | *list, form, list* | *list* |
+| Back from the list | The old form, still filled in | The app closes |
+| Rows after one save, then Back | 1, and a second save gives 2 | 1 |
+| Name of spaces only | Saved (📘 from the code) | Refused with "Fields cannot be empty"; the form stays open |
+
+```text title="The fixed run, from two commands (✅)" output
+after save: text="Ada Lovelace"  | stack: MainActivity
+after spaces-only save: still on form? 1 | stack: AddNewContactActivity MainActivity
+list: text="Ada Lovelace"  | stack: MainActivity
+after Back from list, app task:
+rows: [(1, 'Ada Lovelace', 'ada@example.com')]
+```
+
+The empty last `stack` line means no activity of the app was left after Back.
+
+One thing I left alone: like part 1, the app targets API 36 with no insets handling. In the screenshots, the status bar's battery icon sits on top of the first card.
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code.** ✅ `git clone https://github.com/vineetganti/ContactsManagerApp.git`.
+2. **Build and install it.** ✅ As in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line): `.\gradlew.bat assembleDebug`, then `adb install -r app\build\outputs\apk\debug\app-debug.apk`. 📘 Or open it in Android Studio and press Run.
+3. **See what Room generated.** ✅ Open `app\build\generated\ap_generated_sources\debug\out\com\example\contactsmanagerapp\ContactDAO_Impl.java` and search for `INSERT`.
+4. **Add a contact, press Back, save again.** ✅ You get two identical rows: bug 1 and bug 2.
+5. **Watch the back stack.** ✅ `adb shell dumpsys activity activities`, and look for the `Hist #` lines with `contactsmanagerapp` in them.
+6. **Read the database.** ✅ It's a debug build, so `run-as` can read the app's files: `adb exec-out run-as com.example.contactsmanagerapp cat databases/contacts_db > contacts_db`. Copy `contacts_db-wal` and `contacts_db-shm` the same way, because recent changes can still be in the WAL file. Then open the database with any SQLite tool.
+7. **Try an erased name.** ✅ Type a letter in the name, delete it, fill in the email and save.
+8. **Apply the fix** ✅ and repeat steps 4 to 7.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Back after Save shows the old form | Save starts a new list instead of finishing the form | `finish()` |
+| The same contact twice | The same object, still with `id` 0, inserted again | Insert a new object, or stop the form being reused |
+| A contact with a blank name | `""` and spaces aren't `null` | `trim().isEmpty()` |
+| A crash when a query runs on the main thread | 📘 Room refuses main-thread database access | Use an executor, as the Repository does |
+| The app's data disappears after a schema change | `fallbackToDestructiveMigration()` deletes it | Write a `Migration` once the data matters |
+| The form doesn't change when code changes the object | `Contacts` isn't `Observable` | `BaseObservable` and `@Bindable` |
+| `getAdapterPosition` is deprecated | 📘 Its meaning is unclear when adapters are nested | `getBindingAdapterPosition()` |
+| A copied database looks out of date | Recent writes are still in `contacts_db-wal` | Copy the `-wal` and `-shm` files too |
+| The first card sits under the status bar | Edge to edge, as in part 1 | An insets listener |
+
+## What I learned
+
+- **Starting an activity is not going back.** `startActivity` always adds a screen. To return to the one underneath, the current screen has to finish.
+- **Generated code is worth reading.** One line, `nullif(?, 0)`, explained the duplicate. The readme's "reflection" was wrong, and the generated code shows it plainly.
+- **"Empty" has three forms:** `null`, `""` and `"   "`. Two-way binding produces the second one as soon as someone types and deletes.
+- **Lifecycle explains more than timing.** The observer is safe because of the STARTED rule, which holds every time, not because of a race that happens to go the right way.
+- **Layers make bugs easier to place.** Every bug here was in the screen layer. The Repository, the DAO and the database did what they were told.
+
+## What I'd do differently
+
+- Finish the form on Save from the start, and test Back after every screen change.
+- Validate in the ViewModel rather than the click handler, so the rule is in one place and can be unit tested.
+- Create the adapter before registering the observer, even though the lifecycle makes it safe.
+- Give the entity a unique index on the email if duplicates should be impossible, and let the database refuse them.
+- Use `fallbackToDestructiveMigration(true)` (or a migration) instead of the deprecated form.
+
+## Summary
+
+The Contacts manager stores a list of names and emails with Room and shows it with a RecyclerView. The screens talk to a ViewModel, the ViewModel to a Repository that runs writes on one background thread, and the Repository to a DAO whose SQL Room generates at compile time. Reads come back as a `LiveData` list that Room refreshes whenever `contacts_table` changes, so the list updates itself after a save or a swipe. I built it again and ran it on an Android 17 emulator, and found three bugs, all in the screen layer. Save started a second `MainActivity` instead of finishing the form, so Back led to the old form. Saving that form again stored a duplicate, because the same object, with `id` 0, was inserted twice and Room treats 0 as "no id yet". And an erased name, `""`, passed a check that only refused `null`. Three of the readme's explanations needed correcting: Room's generated code calls the getters directly instead of using reflection, the early observer is safe because LiveData waits for STARTED, and the form only follows the object if `Contacts` is observable. The fix, tested on a local copy, finishes the form, saves a new trimmed object, and removes a double inflation.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **Room** | A library over SQLite that generates the SQL code from annotations | `ContactDAO_Impl` |
+| **Entity** | A class that maps to a table | `Contacts` |
+| **DAO** | An interface of database operations | `ContactDAO` |
+| **Singleton** | One shared instance for the whole app | `ContactDatabase.getInstance` |
+| **`AUTOINCREMENT`** | Ids are never reused; the highest is kept in `sqlite_sequence` | Still 3 after the delete |
+| **Repository** | The class that knows where data comes from | `Repository` |
+| **Executor** | Runs tasks on a background thread | `newSingleThreadExecutor()` |
+| **ViewModel** | Holds screen data, scoped to an activity, survives rotation | `MyViewModel` |
+| **`AndroidViewModel`** | A ViewModel that has the `Application` | Opening the database |
+| **LiveData** | A value you watch, delivered only to STARTED or RESUMED observers | The list |
+| **Observable query** | A query that emits again when its tables change | `getAllContacts()` |
+| **Data binding** | Layout expressions bound to objects and methods | `@{...}`, `@={...}` |
+| **Two-way binding** | `@={}`: the field writes into the object | The form |
+| **RecyclerView adapter** | Creates rows and fills them with data | `MyAdapter` |
+| **`ItemTouchHelper`** | Swipe and drag support for a RecyclerView | Swipe to delete |
+| **Back stack** | The screens of a task, newest on top | Bug 1 |
+| **`finish()`** | Closes the current activity | The fix |
+
+### Test yourself
+
+<details>
+<summary>Why did saving the old form a second time create row 2 instead of failing or replacing row 1?</summary>
+
+The form inserts the same `Contacts` object both times, and its `id` stays 0, because `insert` returns nothing and the generated code never writes the new id back. Room's insert is `VALUES (nullif(?, 0), ?, ?)`, so an id of 0 becomes `NULL`, and SQLite assigns the next id, 2. Nothing marks the name or email as unique, so the row is allowed.
+
+</details>
+
+<details>
+<summary>The observer uses myAdapter before myAdapter is created. Why doesn't onChanged throw a NullPointerException?</summary>
+
+LiveData only delivers to observers whose lifecycle is STARTED or RESUMED. The observer is registered during `onCreate()`, when the activity is only CREATED, so the first value can't arrive before `onStart()`. By then the rest of `onCreate()` has run and the adapter exists.
+
+</details>
+
+<details>
+<summary>After the first save, what was on the back stack, and what did Back show?</summary>
+
+From the top: a new `MainActivity`, the `AddNewContactActivity` form, then the original `MainActivity`. Back destroyed the new list and showed the form, which still held Ada Lovelace, because nothing had finished it.
+
+</details>
+
+<details>
+<summary>The field was never left blank on purpose, yet a contact with no name was saved. How?</summary>
+
+Two-way binding calls `setName` on every change. Typing `x` set the name to `"x"`, and deleting it set the name to `""`. The check only refused `null`, and `""` isn't `null`. A field that was never touched is still `null`, which is why that case showed the toast.
+
+</details>
+
+<details>
+<summary>Both activities call new ViewModelProvider(this).get(MyViewModel.class). Do they share one MyViewModel?</summary>
+
+No. A ViewModel is scoped to the owner you pass in, so each activity gets its own. They see the same data only because both reach the same Room singleton, and Room's `LiveData` tells every observer when the table changes.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/ContactsManagerApp](https://github.com/vineetganti/ContactsManagerApp).
+- **Room:** [overview](https://developer.android.com/training/data-storage/room), [accessing data with DAOs](https://developer.android.com/training/data-storage/room/accessing-data), [asynchronous queries](https://developer.android.com/training/data-storage/room/async-queries), [`PrimaryKey`](https://developer.android.com/reference/androidx/room/PrimaryKey), [`RoomDatabase.Builder`](https://developer.android.com/reference/kotlin/androidx/room/RoomDatabase.Builder)
+- **SQLite:** [AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+- **Architecture:** [ViewModel](https://developer.android.com/topic/libraries/architecture/viewmodel), [LiveData](https://developer.android.com/topic/libraries/architecture/livedata)
+- **Data binding:** [two-way data binding](https://developer.android.com/topic/libraries/data-binding/two-way), [`DataBindingUtil`](https://developer.android.com/reference/androidx/databinding/DataBindingUtil)
+- **Screens and lists:** [tasks and the back stack](https://developer.android.com/guide/components/activities/tasks-and-back-stack), [`ItemTouchHelper`](https://developer.android.com/reference/androidx/recyclerview/widget/ItemTouchHelper), [`getBindingAdapterPosition`](https://developer.android.com/reference/androidx/recyclerview/widget/RecyclerView.ViewHolder#getBindingAdapterPosition()), [`Activity.finish`](https://developer.android.com/reference/android/app/Activity#finish())
+- **Earlier in the series:** [Currency converter](/blog/android-currency-converter)

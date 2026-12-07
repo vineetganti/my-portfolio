@@ -1,0 +1,607 @@
+---
+title: "Chat: anonymous sign-in and live group messages, a database that refused every read, and one more listener per rotation"
+description: "Part 11 of Android, one app at a time. A Java group chat on the Firebase Realtime Database, with anonymous sign-in, chat groups and live messages. Run on an Android 17 emulator, the real Firebase project refused every read without a word on screen. Against the Firebase emulators, a dot in a group name crashed the app, the groups screen downloaded every message to show two names, each rotation added another listener, and a message sent offline was lost when the app was closed."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 11
+tags: ["Android", "Java", "Firebase", "Realtime Database", "Firebase Auth"]
+---
+
+This app is a small group chat. One button signs you in, with no email and no password. You land on a list of chat groups, can add a group, and inside a group you see everyone's messages arrive live, yours on the right in purple and everyone else's on the left in grey. Like the [Journal](/blog/android-journal) in part 10, the backend is **Firebase**, but this time the data lives in the **Firebase Realtime Database**: one big JSON tree that pushes every change to every phone that's listening.
+
+I started learning Android on Udemy, and I built this app while following **Abbass Masri's Android course (Master Coding)** there. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/ChatApp](https://github.com/vineetganti/ChatApp). It has no readme, so this post is written from the code and from running it.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** three screens. `LoginActivity` signs in anonymously with Firebase Authentication. `GroupsActivity` lists the groups and creates new ones in a dialog. `ChatActivity` shows one group's messages live and sends new ones. All the Firebase work sits in one `Repository` behind a ViewModel, and the layouts use data binding, as in [part 6](/blog/android-contacts-manager).
+- **The real project:** ✅ anonymous sign-in worked. ✅ The database refused the read with `Permission denied`, which showed only in the log, so the groups screen stayed empty. The rest ran against the Firebase Local Emulator Suite on the development machine.
+- **Against the emulators:** ✅ a group named `v1.0` crashed the app, and `a/b` made a group "a" that crashed when opened. ✅ The keyboard covered the message field and Send. ✅ With 1,000 messages stored, the groups screen's listener was sent the whole database, 101,415 bytes of JSON, to show two names. ✅ The chat screen reloaded once per new message, then three times after two rotations, then seven times after six. ✅ A message sent offline showed at once and arrived about 5 seconds after the connection came back, but if the app was closed first, it was gone.
+- **Also ✅:** every sign-in reused the same anonymous user, the app always opened on the login screen, and nothing offered a way to sign out. Each message was stored with an extra `mine: true` field and its trailing spaces. The bubble text was grey on both colours, and the chat title sat under the status bar.
+- **The fix:** groups and messages in separate branches of the tree, names checked before they become keys, one listener per screen that's removed when the screen is gone, disk persistence, every refused read or write shown on screen, `@Exclude` on `isMine()`, the login screen skipped when you're signed in, and insets for the status bar and the keyboard. ✅ All checked on the emulators, including a run with rules that refuse everything.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. [Quiz](/blog/android-quiz): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. **Chat** (this post): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb`, read the screen with `uiautomator dump`, and read the errors with `adb logcat`.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The app talks to my Firebase project, which `app/google-services.json` names. On that project I signed in once, anonymously, so one anonymous user exists there. I didn't create groups or send messages there, so nothing was written to its database. The project refused every read, so for the rest I ran the **Firebase Local Emulator Suite** (firebase-tools 15.38.1) with Auth and the Realtime Database. The users and messages made there existed only on my machine. Project ids, keys and user ids are left out of every log here.
+
+Four builds were run:
+- the original, against the real project;
+- the original plus local-only scaffolding that points it at the emulators;
+- the same, with one log line in each listener to count how often it fires;
+- the fix plus the same scaffolding, against the emulators, with and without the log lines.
+
+To avoid a second anonymous user on the real project, I didn't run the fix there. Instead, I set the emulator's rules to refuse everything, as the real project's did. The fixes and the scaffolding were made on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: a chat room anyone can walk into
+
+There's no account to create. You tap Anonymous Login, pick a group or make one, and type. Everyone who opens the same group sees the same messages, and a new message shows up on every open phone without a refresh. There's no server code in the repo: the Realtime Database is the server, and the app talks to it through Google's client library.
+
+<Callout type="analogy" title="One noticeboard for the whole hall">
+
+Think of the Realtime Database as a single noticeboard in a community hall. Each group is a sheet pinned to the board, and each message is a note stuck on a sheet. Listening means hiring a helper to watch a spot on the board and phone you whenever anything under that spot changes. The original app hired a helper to watch the whole board just to list the sheets, so every note on every sheet set off a call that read out the whole board. It hired another helper for the chat each time the phone was turned, and never let one go. And a sheet's title was also its place on the board, so a title with a slash in it pinned one sheet inside another.
+
+</Callout>
+
+## Setup
+
+The commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). ✅ The build finished with `BUILD SUCCESSFUL in 22s`. The app uses the Firebase BoM 34.14.0 for Analytics, Storage, Auth and the Realtime Database (`firebase-database` 22.0.1), with `minSdk` 24, `targetSdk` 36 and data binding on. Storage is a dependency, but no code uses it. `app/google-services.json` has no database URL, so the client works it out from the project id: ✅ the emulator runs showed it asking for the database `<project id>-default-rtdb`. To run the app on your own project, create one in the Firebase console, add an Android app with the package name `com.vineetganti.chatapp`, turn on Anonymous sign-in and the Realtime Database, and replace that file; or use the emulators, as in [Reproduce this yourself](#reproduce-this-yourself).
+
+## The ideas, shown on this app
+
+### Anonymous sign-in
+
+The login button calls the ViewModel straight from the layout, `android:onClick="@{() -> vModel.signUpAnonymousUser()}"`, and the ViewModel passes the application's `Context` on to the repository:
+
+```java title="Repository.java, signing in (comments shortened)"
+public void firebaseAnonymousAuth(Context context){
+    FirebaseAuth.getInstance().signInAnonymously()
+            .addOnCompleteListener(new OnCompleteListener<AuthResult>(){
+                @Override
+                public void onComplete(@NonNull Task<AuthResult> task) {
+                    if (task.isSuccessful()) {
+                        Intent i = new Intent(context, GroupsActivity.class);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        context.startActivity(i);
+                    }
+                }
+            });
+}
+```
+
+`signInAnonymously()` makes a Firebase user with an id but no email or password. That id is all the app needs: each message stores it as `senderId`, and `FirebaseAuth.getInstance().getUid()` tells you which messages are yours. The `FLAG_ACTIVITY_NEW_TASK` is there because the screen is started from the application's context, not from an activity, as the original comment explains.
+
+### One JSON tree, and a listener on a path
+
+The Realtime Database holds one JSON tree. A `DatabaseReference` is a path into it, `setValue` writes at that path, and `push()` makes a new child with a unique key that sorts by time. The groups screen lists the children of the root:
+
+```java title="Repository.java, the groups (shortened)"
+reference = database.getReference();   // the root of the tree
+
+reference.addValueEventListener(new ValueEventListener() {
+    @Override
+    public void onDataChange(@NonNull DataSnapshot snapshot) {
+        groupsList.clear();
+        for (DataSnapshot dataSnapshot : snapshot.getChildren()) {
+            ChatGroup group = new ChatGroup(dataSnapshot.getKey());
+            groupsList.add(group);
+        }
+        chatGroupMutableLiveData.postValue(groupsList);
+    }
+
+    @Override
+    public void onCancelled(@NonNull DatabaseError error) {
+
+    }
+});
+
+public void createNewChatGroup(String groupName) {
+    reference.child(groupName).setValue(groupName);
+}
+```
+
+📘 Firebase on `onDataChange`: "This method is triggered once when the listener is attached and again every time the data, including children, changes." So a group is a key at the root, and its first value is its own name. Messages go under the group's key:
+
+```java title="Repository.java, the messages (shortened)"
+groupReference = database.getReference().child(groupName);
+groupReference.addValueEventListener(new ValueEventListener() {
+    @Override
+    public void onDataChange(@NonNull DataSnapshot snapshot) {
+        messages.clear();
+        for (DataSnapshot dataSnapshot : snapshot.getChildren()) {
+            ChatMessage message = dataSnapshot.getValue(ChatMessage.class);
+            messages.add(message);
+        }
+        messagesLiveData.postValue(messages);
+    }
+    // onCancelled: "// Handle possible errors", and nothing else
+});
+
+public void sendMessage(String messageText, String chatGroup){
+    DatabaseReference ref = database.getReference(chatGroup);
+    if (FirebaseAuth.getInstance().getCurrentUser() != null && !messageText.trim().isEmpty()){
+        ChatMessage msg = new ChatMessage(
+                FirebaseAuth.getInstance().getCurrentUser().getUid(),
+                messageText,
+                System.currentTimeMillis());
+        String randomKey = ref.push().getKey();
+        if (randomKey != null) {
+            ref.child(randomKey).setValue(msg);
+        }
+    }
+}
+```
+
+`getValue(ChatMessage.class)` fills a plain Java class from the JSON, and `setValue(msg)` does the reverse, through the class's getters and setters. That's how a getter ends up in the database below.
+
+### Which side a bubble goes on
+
+`row_chat.xml` holds both bubbles, and data binding shows one of them: `android:visibility="@{chatMessage.isMine ? View.GONE : View.VISIBLE}"` on the grey one, and the opposite on the purple one. `isMine()` compares the message's `senderId` with the signed-in user's id. As in [part 6](/blog/android-contacts-manager), each screen observes `LiveData` from the ViewModel, and here every change builds a new adapter for the `RecyclerView`.
+
+## What the emulator showed
+
+### The real project: signed in, then nothing
+
+✅ The login screen says "Welcome to our Chat App" and "Feel Free to Meet new Friends!" over a mountain at night, with an Anonymous Login button. Tapping it opened the groups screen, which stayed empty, with no message:
+
+![Two screenshots of the original app against the real Firebase project. Left: the login screen, Welcome to our Chat App, Feel Free to Meet new Friends!, over a purple night sky and a mountain, with the Anonymous Login button at the bottom. Right: the groups screen, a banner of people with speech bubbles at the top and nothing below it apart from the green add button; the status bar's clock and icons are white on the light background and can't be seen.](/images/app-development/android-apps/android-chat/before-real.webp)
+
+The reason was only in the log:
+
+```text title="adb logcat, the groups screen on the real project (✅, timestamps and process ids left out)" output
+W SyncTree: Listen at / failed: DatabaseError: Permission denied
+```
+
+Sign-in uses Firebase Authentication, which worked. The database checks every read against the project's security rules, and these refused a signed-in user. 📘 Firebase's guide: "a read can be canceled if the client doesn't have permission to read from a Firebase database location." A cancelled read calls `onCancelled`, which is empty here, so the screen had nothing to show.
+
+So the only thing on the real project is one anonymous user, and the rest ran against the emulators:
+
+![One app, two backends. Against the real Firebase project, anonymous sign-in worked, but the Realtime Database refused the read at the root with Permission denied, so the groups screen stayed empty and said nothing. For the rest of the run, a local-only Application class sent Auth to the emulator on port 9099 with useEmulator, and a string resource pointed the database at the emulator on port 9000, both reached as 10.0.2.2. The database emulator tells the client to reconnect to 127.0.0.1:9000, which on the phone only works through adb reverse. The emulators allowed any signed-in user to read and write.](/images/app-development/android-apps/android-chat/backends.svg)
+
+### One user, and always the login screen
+
+✅ Against the emulators, I tapped Anonymous Login, pressed Back, tapped it again, then restarted the app and tapped it a third time. The Auth emulator still had one user: while the app keeps its signed-in user, signing in anonymously again gives back the same account. But Back from the groups screen went to the login screen, because `LoginActivity` is never finished; `dumpsys` showed `GroupsActivity` above `LoginActivity`. After a restart, the app opened on the login screen again, though it was still signed in. 📘 `signOUT()` exists in the repository and the ViewModel, but nothing calls it, so there's no way to sign out.
+
+### A group's name is a path
+
+✅ Creating "Android" and "Kotlin" worked, and the emulator's database held `{"Android":"Android","Kotlin":"Kotlin"}`: each group is a key at the root. 📘 The "Your Chat Group: Android" toast comes before the write, and nothing checks whether the write worked.
+
+✅ A group named `v1.0` closed the app:
+
+```text title="adb logcat, creating the group v1.0 (✅)" output
+E AndroidRuntime: FATAL EXCEPTION: main
+E AndroidRuntime: com.google.firebase.database.DatabaseException: Invalid Firebase Database path: v1.0. Firebase Database paths must not contain '.', '#', '$', '[', or ']'
+E AndroidRuntime: 	at com.google.firebase.database.core.utilities.Validation.validatePathString(Validation.java:45)
+E AndroidRuntime: 	at com.google.firebase.database.core.utilities.Validation.validateRootPathString(Validation.java:58)
+E AndroidRuntime: 	at com.google.firebase.database.DatabaseReference.child(DatabaseReference.java:100)
+E AndroidRuntime: 	at com.vineetganti.chatapp.Repository.Repository.createNewChatGroup(Repository.java:140)
+```
+
+✅ A group named `a/b` didn't crash at first. The list showed a new group, "a". `child("a/b")` is a path, so the write made a key `a` holding a key `b` with the value `"a/b"`. Opening "a" closed the app with `DatabaseException: Can't convert object of type java.lang.String to type com.vineetganti.chatapp.model.ChatMessage`: the chat screen reads every child of the group as a message, and `b` is a string. That group sits in the shared database, so it would crash the app for anyone who opens it; I deleted it after the test. 📘 Firebase's rule for keys you make yourself: they "cannot contain `.`, `$`, `#`, `[`, `]`, `/`, or ASCII control characters 0-31 or 127."
+
+### Sending: the keyboard covers the field
+
+✅ Tapping the message field opened the keyboard over the field and Send, so you type without seeing the text. `uiautomator` still put the field and Send at the bottom of the screen, behind the keyboard. The app targets SDK 36, so on Android 15 and later it's drawn edge to edge, under the system bars, and nothing pads the layout for the keyboard. 📘 That's also why the purple "Messages" title sits under the status bar.
+
+✅ With the keyboard closed, Send worked. The emulator's database stored the message like this (my user id left out):
+
+```json title="The stored message (✅)" output
+{"mine":true,"senderId":"<my user id>","text":"Hello from the emulator   ","time":1796574095869}
+```
+
+Two things there. `mine` comes from the `isMine()` getter, which the client saved as a field, though whether a message is "mine" depends on who's reading it. And the trailing spaces I typed were kept: the code checks `messageText.trim()` but stores `messageText`. ✅ An empty message wasn't stored. A message from "another user", written straight into the emulator's database, showed on the left in grey. The text in both bubbles is grey, because the layout sets no colour, which is hard to read on the purple bubble.
+
+### The groups screen downloads every message
+
+The groups listener is on the root, and the messages live under the groups, so listing two names means receiving everything. ✅ With 1,000 messages in "Kotlin", the root came to 101,415 bytes of JSON, to show two names that take 20 bytes. 📘 Firebase's guide on structuring data: "However, when you fetch data at a location in your database, you also retrieve all of its child nodes."
+
+✅ The groups screen stays underneath while you chat, with its listener still attached, so its log line fired once for every message sent in a chat.
+
+![Where the data lives. As on GitHub, every group is a key at the root of the database, its messages are stored under it, and the groups screen listens at the root. So the groups listener receives every message of every group: with 1,000 messages in the Kotlin group, it received 101,415 bytes to show two names that take 20 bytes. Each message also stores a mine field. After the fix, group names live under groups, each set to true, and messages live under messages and then the group name. The groups listener reads only groups, 30 bytes, however many messages there are, and the messages listener reads one group's messages. Messages no longer store mine.](/images/app-development/android-apps/android-chat/data-layout.svg)
+
+### Each rotation adds a listener
+
+With one log line in each listener, I sent one message at a time and counted the lines:
+
+| Before sending (✅) | Chat listener fired | Groups listener fired |
+| --- | --- | --- |
+| No rotation | 1 | 1 |
+| After two rotations | 3 | 1 |
+| After six rotations | 7 | 1 |
+
+A rotation creates the chat screen again. The ViewModel survives it, but every `onCreate` calls `getMessagesLiveData(groupName)`, which adds another listener to the same group, and no code ever removes one. All of them post to the same `LiveData`, so after six rotations one message rebuilt the list seven times. 📘 Firebase: "Callbacks are removed by calling the `removeEventListener()` method on your Firebase database reference."
+
+![How many times the chat screen's listener fired for one new message. As on GitHub, every onCreate of the chat screen adds a new listener and none is ever removed, and the screen is created again on each rotation: one fire with no rotation, three after two rotations, seven after six. The groups screen's listener, still attached at the root, also fired for every message. After the fix, the repository adds each listener once and removes both when the ViewModel is cleared: one fire after six rotations, and the groups listener no longer fires for messages.](/images/app-development/android-apps/android-chat/listeners.svg)
+
+### Offline: on screen at once, gone after a restart
+
+✅ With Wi-Fi and mobile data turned off, a sent message showed at once as a purple bubble, and the database didn't have it. Turned back on, it reached the database about 5 seconds later. Then the test that matters: offline, I sent "Lost when the app closed", closed the app, turned the network back on and opened the app again. The message was gone, from the screen and from the database.
+
+![Three screenshots of the original chat screen against the emulators. Left: the keyboard open over the bottom of the screen, with Hi, I'm another user at the top and no message field or Send button in sight. Middle: offline, the messages Hi, I'm another user and Anyone tried Room yet? on the left in grey, and Sent while online and Lost when the app closed on the right in purple; the purple Messages title is under the clock and status icons. Right: after closing the app, going back online and reopening it, the same chat without Lost when the app closed. All the bubble text is grey.](/images/app-development/android-apps/android-chat/before-chat.webp)
+
+📘 Firebase: "The Firebase Realtime Database client automatically keeps a queue of all write operations that are performed while your app is offline." That queue is why the message showed at once and arrived later. Without persistence, though, it lives in the app's memory, and closing the app throws it away. With disk persistence on, the guide says data "persists to disk and is available offline", "even when the user or operating system restarts the app."
+
+![A message sent offline. In both versions it shows on screen at once. As on GitHub, the write waits in memory: when the connection came back it reached the database about five seconds later, but when the app was closed first, the message was gone after reopening, from the screen and the database. After the fix, an Application class turns on disk persistence, so the queued write survives the app being closed and reached the database two seconds after the app was reopened online.](/images/app-development/android-apps/android-chat/offline.svg)
+
+✅ In landscape both screens worked; only the status bar still covered the top.
+
+## The fix, tested on a local copy
+
+Changes on a scratch branch of my clone; nothing was pushed. Ten files, 109 lines added and 13 removed. The diffs below leave out the original comments.
+
+```diff title="Repository.java (shortened)"
++    // The two live listeners, kept so they can be removed when the screen's ViewModel is cleared
++    DatabaseReference groupsRef;
++    ValueEventListener groupsListener;
++    DatabaseReference messagesRef;
++    ValueEventListener messagesListener;
++
++    // Errors for the screens to show: rules refusing a read, a failed write
++    MutableLiveData<String> errorLiveData = new MutableLiveData<>();
+ ...
+-                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK); // CLEAR_TASK: Groups replaces Login, so Back doesn't return to it
+                             context.startActivity(i);
++                        } else {
++                            Toast.makeText(context, "Couldn't sign in: " + task.getException().getMessage(), Toast.LENGTH_LONG).show();
+                         }
+ ...
+         List<ChatGroup> groupsList = new ArrayList<>();
+-        reference.addValueEventListener(new ValueEventListener() {
++        if (groupsListener != null) return chatGroupMutableLiveData;   // one listener per ViewModel, not one per call
++        groupsRef = reference.child("groups");   // only the group names, not every message in every group
++        groupsListener = groupsRef.addValueEventListener(new ValueEventListener() {
+ ...
+             public void onCancelled(@NonNull DatabaseError error) {
+-
++                errorLiveData.postValue("Couldn't load the groups: " + error.getMessage());
+             }
+ ...
+         public void createNewChatGroup(String groupName) {
+-            reference.child(groupName).setValue(groupName);
++            reference.child("groups").child(groupName).setValue(true, (error, ref) -> {
++                if (error != null) errorLiveData.postValue("Couldn't create the group: " + error.getMessage());
++            });
+         }
+
+         public MutableLiveData<List<ChatMessage>> getMessagesLiveData(String groupName) {
+-            groupReference = database.getReference().child(groupName);
++            if (messagesListener != null) return messagesLiveData;   // a rotation asks again: keep the one listener
++            messagesRef = database.getReference("messages").child(groupName);   // messages live apart from the group list
+             List<ChatMessage> messages = new ArrayList<>();
+-            groupReference.addValueEventListener(new ValueEventListener() {
++            messagesListener = messagesRef.addValueEventListener(new ValueEventListener() {
+ ...
+                 public void onCancelled(@NonNull DatabaseError error) {
+-                    // Handle possible errors
++                    errorLiveData.postValue("Couldn't load the messages: " + error.getMessage());
+                 }
+ ...
+         DatabaseReference ref = database
+-                .getReference(chatGroup);
++                .getReference("messages").child(chatGroup);
+ ...
+-                    messageText,
++                    messageText.trim(),
+ ...
+-                ref.child(randomKey).setValue(msg);
++                ref.child(randomKey).setValue(msg, (error, r) -> {
++                    if (error != null) errorLiveData.postValue("Couldn't send: " + error.getMessage());
++                });
+ ...
++    public MutableLiveData<String> getErrorLiveData() {
++        return errorLiveData;
++    }
++
++    // Called when the ViewModel is cleared: stop listening, so listeners don't pile up
++    public void removeListeners() {
++        if (groupsListener != null) groupsRef.removeEventListener(groupsListener);
++        if (messagesListener != null) messagesRef.removeEventListener(messagesListener);
++    }
+```
+
+```diff title="MyViewModel.java"
++    public MutableLiveData<String> getErrors() {
++        return repository.getErrorLiveData();
++    }
++
++    @Override
++    protected void onCleared() {
++        repository.removeListeners();   // the screen is gone for good: stop its database listeners
++    }
+```
+
+```java title="ChatApplication.java (new; named in the manifest with android:name)"
+public class ChatApplication extends Application {
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        // Keep the cache and unsent messages on disk, so a message written offline is still sent
+        // after the app is closed. It runs here, before anything else uses the database.
+        FirebaseDatabase.getInstance().setPersistenceEnabled(true);
+    }
+}
+```
+
+```diff title="ChatMessage.java"
++import com.google.firebase.database.Exclude;
+ ...
++    @Exclude   // worked out on each phone from senderId; not stored in the database
+     public boolean isMine() {
+ ...
++    @Exclude
+     public void setMine(boolean mine) {
+```
+
+```diff title="LoginActivity.java"
+         viewModel = new ViewModelProvider(this).get(MyViewModel.class);
++        if (viewModel.getCurrentUserId() != null) {   // still signed in from last time
++            startActivity(new Intent(this, GroupsActivity.class));
++            finish();
++            return;
++        }
+```
+
+```diff title="GroupsActivity.java (shortened)"
+         myViewModel = new ViewModelProvider(this).get(MyViewModel.class);
++        myViewModel.getErrors().observe(this, message -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
++
++        // Edge to edge: keep the list clear of the system bars, with dark status-bar icons on the light screen
++        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView()).setAppearanceLightStatusBars(true);
++        ViewCompat.setOnApplyWindowInsetsListener(binding.getRoot(), (v, insets) -> {
++            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
++            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++            return insets;
++        });
+ ...
+-                String groupName = dialogBinding.chatGroupEdt.getText().toString();
+-                if (!groupName.trim().isEmpty()) {
++                String groupName = dialogBinding.chatGroupEdt.getText().toString().trim();
++                if (groupName.matches(".*[.#$\\[\\]/].*")) {   // not allowed in a database key; '/' would make a path
++                    Toast.makeText(GroupsActivity.this, "A group name can't contain . # $ [ ] or /", Toast.LENGTH_LONG).show();
++                } else if (!groupName.isEmpty()) {
+```
+
+```diff title="ChatActivity.java (shortened)"
+-        recyclerView.setLayoutManager(new LinearLayoutManager(this));
++        LinearLayoutManager layoutManager = new LinearLayoutManager(this);
++        layoutManager.setStackFromEnd(true);   // newest at the bottom, kept in view when the keyboard opens
++        recyclerView.setLayoutManager(layoutManager);
+ ...
+         String groupName = getIntent().getStringExtra("groupName");
++        binding.chatTitle.setText(groupName);   // which group this is
++        myViewModel.getErrors().observe(this, message -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
++
++        // Edge to edge: the title below the status bar, the input row above the keyboard or the navigation bar
++        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView()).setAppearanceLightStatusBars(true);
++        ViewCompat.setOnApplyWindowInsetsListener(binding.getRoot(), (v, insets) -> {
++            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
++            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
++            v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
++            return insets;
++        });
+```
+
+In the layouts, the title in `activity_chat.xml` gets the id `chat_title`, and in `row_chat.xml` the grey bubble's text is black and the purple bubble's text is white.
+
+- **Groups and messages in separate branches.** Group names go under `groups/`, each set to `true`, and messages under `messages/<group>`. ✅ The database held `{"groups":{"Android":true,"Kotlin":true}}` and the messages beside it. ✅ That branch is 30 bytes of JSON, and messages don't add to it. ✅ While chatting, the groups listener no longer fired.
+- **Names are checked before they become keys.** ✅ `v1.0` and `a/b` both showed "A group name can't contain . # $ [ ] or /", with no crash and nothing written.
+- **One listener per screen, removed when the screen is gone.** The repository adds a listener only if it has none, and the ViewModel's `onCleared()`, which runs when the screen is closed for good rather than rotated, removes both. ✅ After six rotations, one new message fired the chat listener once.
+- **Refused reads and writes are shown.** `onCancelled` and the completion listeners on `setValue` post Firebase's message, and both screens show it in a toast. 📘 Firebase: "If you want to know when your data has been committed, you can add a completion listener." ✅ With the emulator's rules set to `{".read": false, ".write": false}`, the groups screen showed "Couldn't load the groups: Permission denied", and creating a group called "Refused" showed "Couldn't create the group: Permission denied". The database was unchanged.
+- **Disk persistence.** ✅ Offline, I sent "Written offline, then the app closed", closed the app, went back online and reopened it: the message was in the database 2 seconds later. The guide shows the same one line: "You can enable disk persistence with just one line of code."
+- **`mine` stays on the phone.** 📘 The `@Exclude` reference: "Marks a field as excluded from the Database." ✅ A new message was stored with `senderId`, `text` and `time` only. 📘 It's also trimmed now.
+- **Signed in means no login screen.** ✅ After signing in, Back from the groups screen left the app, and opening it again went straight to the groups.
+- **The screens fit around the system bars and the keyboard.** ✅ With the keyboard open, Send sat above it, and a message sent that way arrived. ✅ The chat's title is the group's name, below the status bar, and the status-bar icons are dark on the light groups screen.
+
+![Two screenshots of the fixed app against the emulators. Left: the new-group dialog with the name v1.0 typed in, and the toast A group name can't contain . # $ [ ] or /. Right: the groups screen with Android and Kotlin, below the status bar, whose clock and icons are now dark and readable.](/images/app-development/android-apps/android-chat/after-groups.webp)
+
+![Two screenshots of the fixed chat screen. Left: the title Android below the status bar, the keyboard open, and above it the message field and the Send button, with Hi, I'm another user and Sent with the keyboard open just above them. Right: the same chat with the keyboard closed and the messages at the bottom, black text on the grey bubbles and white text on the purple ones: Hi, I'm another user, Sent with the keyboard open, Before any rotation and After six rotations.](/images/app-development/android-apps/android-chat/after-chat.webp)
+
+![Two screenshots of the fixed groups screen with the emulator's rules refusing everything. Left: the groups Android and Kotlin, from the cache, with the toast Couldn't load the groups: Permission denied. Right: after trying to create a group, the toast Couldn't create the group: Permission denied.](/images/app-development/android-apps/android-chat/after-errors.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Reads refused by the rules | An empty screen; the reason only in the log | "Couldn't load the groups: Permission denied" |
+| A write refused by the rules | Not run on the original | "Couldn't create the group: Permission denied" |
+| Group named `v1.0` | The app closed | "A group name can't contain . # $ [ ] or /" |
+| Group named `a/b` | A group "a" that closed the app when opened | The same message; nothing written |
+| What the groups screen reads | The whole database: 101,415 bytes with 1,000 messages | `groups/` only: 30 bytes |
+| Chat listener per message, after six rotations | 7 | 1 |
+| Typing with the keyboard open | Field and Send hidden behind it | Field and Send above it |
+| A stored message | `mine: true`, trailing spaces kept | `senderId`, `text`, `time` |
+| Sent offline, then the app closed | Lost | In the database 2 s after reopening |
+| Back from the groups screen | The login screen | Leaves the app |
+| Restart while signed in | The login screen | The groups screen |
+| Chat title | "Messages", under the status bar | The group's name, below it |
+| Bubble text | Grey on both | Black on grey, white on purple |
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the code and I didn't run it that way.
+
+1. **Get the code.** ✅ `git clone https://github.com/vineetganti/ChatApp.git`. 📘 To use your own Firebase project, replace `app/google-services.json` with yours, and turn on Anonymous sign-in and the Realtime Database in the console.
+2. **Or use the emulators, which run on your own machine.** ✅ Install firebase-tools (`npm install firebase-tools`), and put these two files in an empty folder:
+
+   ```json title="firebase.json"
+   {
+     "emulators": {
+       "auth": { "host": "127.0.0.1", "port": 9099 },
+       "database": { "host": "127.0.0.1", "port": 9000 },
+       "ui": { "enabled": false },
+       "singleProjectMode": true
+     },
+     "database": { "rules": "database.rules.json" }
+   }
+   ```
+
+   ```json title="database.rules.json"
+   {
+     "rules": {
+       ".read": "auth != null",
+       ".write": "auth != null"
+     }
+   }
+   ```
+
+   Then run `npx firebase emulators:start --project <the project_id in google-services.json>`. ✅ It printed "All emulators ready! It is now safe to connect your app."
+3. **Point the app at them.** ✅ Three local-only files, and in the manifest `android:name=".BlogEmulatorApp"` and `android:networkSecurityConfig="@xml/blog_emulator_network"`. With the fix, the class extends `ChatApplication` instead of `Application`, so persistence stays on.
+
+   ```java title="BlogEmulatorApp.java (local only)"
+   public class BlogEmulatorApp extends Application {
+       @Override
+       public void onCreate() {
+           super.onCreate();
+           FirebaseAuth.getInstance().useEmulator("10.0.2.2", 9099);
+       }
+   }
+   ```
+
+   ```xml title="res/values/blog_emulator.xml (local only)"
+   <resources>
+       <string name="firebase_database_url" translatable="false">http://10.0.2.2:9000?ns=<project id>-default-rtdb</string>
+   </resources>
+   ```
+
+   ```xml title="res/xml/blog_emulator_network.xml (local only)"
+   <network-security-config>
+       <domain-config cleartextTrafficPermitted="true">
+           <domain includeSubdomains="false">10.0.2.2</domain>
+       </domain-config>
+   </network-security-config>
+   ```
+
+   📘 Firebase's emulator guide uses `database.useEmulator("10.0.2.2", 9000);` for the database, and notes: "10.0.2.2 is the special IP address to connect to the 'localhost' of the host computer from an Android emulator." ✅ I tried that first, in the same `onCreate`, and the app's writes never reached the emulator. A check showed why: `FirebaseDatabase.getInstance()` returned the same object before the first `getReference()` and a different one after it, and that second instance opened its own connection, which was refused with "Provided authentication credentials are invalid", while the first connection, to the emulator, had accepted the same sign-in. So the second instance wasn't using the emulator. I didn't find out why it changed. Setting the database URL as the `firebase_database_url` string resource gave one instance, pointed at the emulator, and every write landed.
+4. **Let the phone reach port 9000 on 127.0.0.1 too.** ✅ The database emulator tells the client to reconnect to `127.0.0.1:9000`, which on the phone is the phone itself. Without help, every reconnect failed with `WebSocketException: error while creating socket to ws://127.0.0.1:9000/.ws?ns=…`. `adb reverse tcp:9000 tcp:9000` forwards that port to the computer.
+5. **Build, install and start it.** ✅ As in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line); the package is `com.vineetganti.chatapp`.
+6. **Try the crashes.** ✅ Create a group named `v1.0`, then `a/b` and open "a". `adb logcat -d | grep -A5 "FATAL EXCEPTION"` shows the reason.
+7. **Count the listeners.** ✅ Add `Log.d("ChatBlog", "messages listener fired")` in the chat's `onDataChange`, rotate with `adb shell settings put system accelerometer_rotation 0` and then `adb shell settings put system user_rotation 1` (and `0` to turn back), send one message, and count the lines with `adb logcat -d -s ChatBlog`.
+8. **Go offline.** ✅ Run `adb reverse --remove tcp:9000` and start the app fresh, so it's connected through `10.0.2.2`. Then `adb shell svc wifi disable` and `adb shell svc data disable`, send a message, `adb shell am force-stop com.vineetganti.chatapp`, turn both back on with `enable`, add the `adb reverse` again, and reopen the app.
+9. **Apply the fix** ✅ and repeat steps 6 to 8. To see refused reads, set the rules to `{"rules": {".read": false, ".write": false}}` and restart the emulators.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Signed in, but the groups screen stays empty and says nothing | The rules refuse the read, and `onCancelled` is empty | Show `error.getMessage()` in `onCancelled`; rules that allow signed-in users |
+| The app closes when you create a group | The name has `.`, `#`, `$`, `[` or `]`, which keys can't contain | Check the name first, or store names as values under push keys |
+| A group that closes the app when opened | A `/` in the name made a path, and a string sits where messages should be | The same check |
+| The groups screen gets slower as people chat | Its listener is on the root, which holds every message | Keep group names in their own branch |
+| One message reloads the list several times | Each `onCreate` adds a listener; none is removed | Add once; `removeEventListener` in `onCleared()` |
+| You can't see what you type | Edge to edge, and nothing pads the layout for the keyboard | Pad by the `ime()` insets |
+| A message sent offline disappears | The write queue was only in memory, and the app was closed | `setPersistenceEnabled(true)` in `Application.onCreate` |
+| A `mine` field in every message | The client saves getters as fields | `@Exclude` on `isMine()` and `setMine()` |
+| Emulator: writes never arrive; "Provided authentication credentials are invalid" | A second database instance that isn't using the emulator | The emulator's URL as `firebase_database_url` |
+| Emulator: the client never reconnects | The emulator sends it to `127.0.0.1:9000` | `adb reverse tcp:9000 tcp:9000` |
+| Turning Wi-Fi off doesn't cut the connection | The connection runs through `adb reverse`, which doesn't use the phone's network | Remove the reverse and start the app fresh before the test |
+
+## What I learned
+
+- **A listener's path is also its download size.** Where you attach a listener decides how much it gets sent, and how often. A layout that nests messages under groups makes the group list pay for every message.
+- **A listener is a subscription, and something has to end it.** Activities come and go on every rotation; listeners don't. The ViewModel's `onCleared()` is the place to end the ones the ViewModel started.
+- **Firebase reports refusals in callbacks that are easy to leave empty.** Every silent failure here was an empty `onCancelled` or a write without a completion listener, and Firebase had a clear message ready for each.
+- **A key is user input when users name things.** The Realtime Database has rules for keys, and a name typed into a dialog went straight into a path.
+- **Offline support comes in two halves.** The client queues writes on its own, which is why the app looked fine offline. Keeping that queue across a restart is a setting you turn on.
+- **The emulators let me test the refusals too.** With rules that refuse everything, I could check the error messages without signing in to the real project again.
+
+## What I'd do differently
+
+- **Say "created" only after it's created.** 📘 The fix still shows "Your Chat Group: …" before the write, so a refused write shows that and then the error. The toast belongs in the completion listener.
+- **Groups as data, not keys.** A push key per group with the name as a value would allow any name, including `v1.0`, and two groups with the same name.
+- **Names on messages, and a way out.** Messages have only a user id, so nobody knows who said what. A display name, a Sign Out button, and 📘 Firebase's option to "link their sign-in credentials to the anonymous account" would make it a real chat.
+- **Only the latest messages.** Each group loads every message it has. A query such as `limitToLast(50)` and a `ChildEventListener` that adds one row at a time would scale better than rebuilding the whole list on each change.
+- **Rules that match the app.** Today any signed-in user can write anything anywhere. Rules could check that a message's `senderId` is the writer's own id.
+
+## Summary
+
+The Chat app is three screens on top of Firebase: anonymous sign-in with Firebase Authentication, a list of groups, and live messages in the Realtime Database, all through one repository and a ViewModel. Built again and run on an Android 17 emulator, sign-in worked against the real Firebase project, but its rules refused every read, and the groups screen stayed empty with the reason only in the log. Against the Firebase emulators, a group name with a dot crashed the app, a name with a slash made a group that crashed when opened, the keyboard hid the message field, and every message was stored with a `mine` flag. Because groups were keys at the root and the groups screen listened at the root, it was sent every message to show two names; each rotation added another chat listener that was never removed; and a message sent offline was lost if the app was closed before it synced. On a local copy, separate branches for groups and messages, checked names, one removable listener per screen, disk persistence, error messages from `onCancelled` and completion listeners, `@Exclude`, a skipped login screen and window insets fixed all of it, checked on the emulators.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **Anonymous sign-in** | A Firebase user with an id but no email or password | The login button |
+| **Realtime Database** | One JSON tree, synced live to every listening client | Groups and messages |
+| **`DatabaseReference`** | A path into the tree; `child()` goes deeper | Every read and write |
+| **`push()`** | A new child with a unique key that sorts by time | Each message |
+| **`ValueEventListener`** | `onDataChange` once on attach, then on every change below the path | Both lists |
+| **`onCancelled`** | Where a refused read arrives | The empty groups screen |
+| **`removeEventListener`** | Stops a listener | The pile-up after rotations |
+| **Disk persistence** | Keeps the cache and queued writes across restarts | The lost offline message |
+| **`@Exclude`** | Keeps a getter or field out of the database | `mine` |
+| **Window insets** | The space the system bars and the keyboard take | The hidden field and title |
+| **Local Emulator Suite** | Auth and the database on your own machine | The data tests and the refusals |
+
+### Test yourself
+
+<details>
+<summary>The groups screen shows two names, but with 1,000 messages it was sent 101,415 bytes. Why?</summary>
+
+Its listener is on the root of the database, and the messages are stored under each group, which is a key at the root. A listener gets everything below its path, so listing the groups meant receiving every message of every group. Keeping the names in their own branch, `groups/`, cut that to 30 bytes.
+
+</details>
+
+<details>
+<summary>After six rotations, one new message made the chat listener fire seven times. Where did the other six come from?</summary>
+
+Each rotation creates the chat screen again, and every `onCreate` asked the repository for the messages, which attached another `ValueEventListener` to the same group. None was ever removed, so seven listeners were attached, all posting to the same `LiveData`. The fix attaches one per ViewModel and removes it in `onCleared()`.
+
+</details>
+
+<details>
+<summary>A group named v1.0 crashed at once, but a/b only crashed later. Why the difference?</summary>
+
+`v1.0` contains a dot, which the client refuses in a path, so `child("v1.0")` threw straight away. A slash is allowed in a path, so `child("a/b")` wrote a key `a` holding a key `b` with the value `"a/b"`. The list then showed a group "a", and opening it crashed when the string `b` was read as a `ChatMessage`.
+
+</details>
+
+<details>
+<summary>A message sent offline showed on screen. When did it reach the database, and when was it lost?</summary>
+
+The client queued the write and showed it at once. When the connection came back, it arrived about 5 seconds later. But the queue was only in memory, so closing the app first threw it away. With `setPersistenceEnabled(true)`, the queue is kept on disk, and the message arrived 2 seconds after the app was reopened online.
+
+</details>
+
+<details>
+<summary>On the real project, sign-in worked but the groups screen was empty with no message. Where did the reason go?</summary>
+
+The database's rules refused the read, so the client called the listener's `onCancelled` with a `Permission denied` error, and that method was empty. The log had `Listen at / failed: DatabaseError: Permission denied`. The fix posts `error.getMessage()` from `onCancelled`, and the screen shows "Couldn't load the groups: Permission denied".
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy is at [vineetganti/ChatApp](https://github.com/vineetganti/ChatApp).
+- **Firebase Realtime Database:** [read and write data](https://firebase.google.com/docs/database/android/read-and-write), [structure your database](https://firebase.google.com/docs/database/android/structure-data), [offline capabilities](https://firebase.google.com/docs/database/android/offline-capabilities), [`@Exclude`](https://firebase.google.com/docs/reference/android/com/google/firebase/database/Exclude), [security rules](https://firebase.google.com/docs/database/security)
+- **Firebase Authentication:** [anonymous sign-in](https://firebase.google.com/docs/auth/android/anonymous-auth)
+- **Firebase Local Emulator Suite:** [the Realtime Database](https://firebase.google.com/docs/emulator-suite/connect_rtdb), [Auth](https://firebase.google.com/docs/emulator-suite/connect_auth)
+- **Android:** [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge), [`ViewModel`](https://developer.android.com/topic/libraries/architecture/viewmodel), [`Intent` flags](https://developer.android.com/reference/android/content/Intent#FLAG_ACTIVITY_CLEAR_TASK), [network security configuration](https://developer.android.com/privacy-and-security/security-config), [`adb`](https://developer.android.com/tools/adb)

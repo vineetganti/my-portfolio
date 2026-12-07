@@ -1,0 +1,52 @@
+{
+  "steps": [
+    {
+      "from": "MainActivity",
+      "to": "ViewModel",
+      "label": "refresh",
+      "type": "request"
+    },
+    {
+      "from": "ViewModel",
+      "to": "Repository",
+      "label": "load",
+      "type": "request"
+    },
+    {
+      "from": "Repository",
+      "to": "Retrofit",
+      "label": "enqueue",
+      "type": "request"
+    },
+    {
+      "from": "Retrofit",
+      "to": "TMDB API",
+      "label": "GET",
+      "type": "request"
+    },
+    {
+      "from": "TMDB API",
+      "to": "Retrofit",
+      "label": "JSON",
+      "type": "data"
+    },
+    {
+      "from": "Retrofit",
+      "to": "Repository",
+      "label": "Result",
+      "type": "data"
+    },
+    {
+      "from": "Repository",
+      "to": "ViewModel",
+      "label": "setValue",
+      "type": "data"
+    },
+    {
+      "from": "ViewModel",
+      "to": "MainActivity",
+      "label": "onChanged",
+      "type": "data"
+    }
+  ]
+}

@@ -126,7 +126,7 @@ def _archive_picks(dormant: list[tuple[Source, list[FeedEntry]]], *, store: Stor
         try:
             item = triage(doc)
         except LLMError as ex:
-            report.llm_errors.append((src.id, str(ex)[:100]))
+            report.llm_errors.append((src.id, str(ex)[:300]))
             continue
         if item is None or item.is_promotional or item.relevance < ARCHIVE_MIN_RELEVANCE:
             report.skipped["archive_not_worth_it"] += 1
@@ -222,7 +222,7 @@ def run_feed(
         try:
             item = triage(doc)
         except LLMError as ex:
-            report.llm_errors.append((src.id, str(ex)[:100]))
+            report.llm_errors.append((src.id, str(ex)[:300]))
             continue
         if watched:
             store.set_page_state(key, lastmod, text_hash)

@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { getPostsBySeries, getSeriesSlugs } from "@/lib/blog";
-import { getSeriesInfo } from "@/lib/sections";
+import { getSeriesInfo, seriesCountLabel } from "@/lib/sections";
 import PostCard from "@/components/PostCard";
 
 export function generateStaticParams() {
@@ -43,7 +43,7 @@ export default async function BlogSeriesPage({
 
       <header className="mb-10">
         <p className="font-bold text-ink-muted mb-2">
-          Series · {posts.length} {posts.length === 1 ? "post" : "posts"}, in reading order
+          Series · {seriesCountLabel(info, posts.length)}, in reading order
         </p>
         <h1 className="font-heading font-extrabold text-5xl sm:text-6xl tracking-[-0.03em] text-ink mb-3">
           {info.title}

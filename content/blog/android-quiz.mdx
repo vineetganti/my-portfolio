@@ -1,0 +1,563 @@
+---
+title: "Quiz: a server on your own machine, an answer key one row out, and a perfect run that scores 2/5"
+description: "Part 8 of Android, one app at a time. A Java quiz that fetches its questions with Retrofit from a PHP script on the development machine, which the emulator reaches as 10.0.2.2, keeps them in a ViewModel and LiveData, and scores your answers. The script isn't in the repo, so a small local server stood in for it. Run on an Android 17 emulator, five right answers scored 2/5, a stopped, missing or empty server closed the app in three different ways, rotating restarted the quiz, landscape hid the Next button, and Back returned to an old score."
+date: "2026-12-06"
+section: "app-development"
+series: "android-apps"
+seriesOrder: 8
+tags: ["Android", "Java", "Retrofit", "ViewModel", "Networking"]
+---
+
+This app is a multiple-choice maths quiz. It shows one question at a time with four options, a Next button and a running count of correct answers, and ends on a results screen with your score. The questions don't ship with the app. It asks a web service for them, and that service runs on your own computer: a PHP script that reads a MySQL table, at `http://10.0.2.2/quiz/myquizapi.php`. Retrofit and Gson from [part 7](/blog/android-movies) do the fetching. A `ViewModel` and `LiveData` hold the result, as in [part 6](/blog/android-contacts-manager).
+
+I started learning Android on Udemy, and I built this app while following **Abbass Masri's Android course (Master Coding)** there. All credit for the app and the teaching goes to him. My copy is at [github.com/vineetganti/TheQuizApp](https://github.com/vineetganti/TheQuizApp). Its readme is a 70 KB walkthrough I wrote as I learned. It already flags the empty `onFailure`, the double `i++`, the static score fields and the restart on rotation. Running the app showed how far each of those goes: a perfect run scored 2 out of 5.
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** `MainActivity` observes a `LiveData` in `QuizViewModel`, whose `QuizRepository` asks Retrofit for `myquizapi.php` at `http://10.0.2.2/quiz/`. Gson turns the JSON array into a `QuestionList`, and a network security config allows plain HTTP.
+- **The server:** the PHP script and the MySQL table aren't in the repo; the readme prints the script, with three typos it points out. ✅ For this run, a small local server answered on the same address with the same JSON shape and five questions of my own.
+- **Scoring:** ✅ five right answers scored **2/5**. The first tap on Next adds 1 to `i` twice, so questions 2 to 4 are checked against the *next* question's answer.
+- **A stopped, missing or empty server closes the app:** ✅ with the server stopped, the screen waits, and closes with a `NullPointerException` on the first tap of Next with an option picked. ✅ A 404 closed it at launch with a `NullPointerException`. ✅ An empty list closed it at launch with an `IndexOutOfBoundsException`.
+- **Also ✅:** rotating restarts the quiz at question 1 with the score wiped; in landscape two options are on screen and the Next button can't be reached; Finish with no answer chosen still opens the results; and after Back to Quiz, the Back key returns to the old score.
+- **Readme corrections:** the double increment doesn't "make the math work out", and with the server down, the screen doesn't wait "forever".
+- **The fix:** the quiz's position and score move into the ViewModel; each answer is checked against the question on screen; the score goes to the results screen in the Intent; errors show a message and a Retry button; the screen scrolls; plain HTTP is allowed to `10.0.2.2` only. ✅ 5/5 for a perfect run, 4/5 with one wrong answer, 0 crashes in every server state, and a rotation that keeps the question, the score and the chosen answer.
+
+</Callout>
+
+{/* series:start */}
+
+<Callout type="info" title="Android, one app at a time">
+
+1. [Currency converter](/blog/android-currency-converter): one screen in Kotlin, a button, and a dot that disappears.
+2. [Lottery numbers](/blog/android-lottery): a second screen, an Intent with extras, and six random numbers to share.
+3. [Sports and market lists](/blog/android-sports-and-market): RecyclerView, a custom adapter and a click listener.
+4. [Volume and area](/blog/android-volume-area): a GridView of shapes, a custom adapter, and one screen per shape.
+5. [Quadratic solver](/blog/android-quadratic-solver): data binding, where the layout reads and writes an object.
+6. [Contacts manager](/blog/android-contacts-manager): Room, a ViewModel, LiveData, and a Save button that opened a second list.
+7. [Movies](/blog/android-movies): Retrofit, Gson and Glide, for a list from a web API.
+8. **Quiz** (this post): Retrofit to a PHP server on your own machine, and a quiz whose state lives in a ViewModel.
+9. [Paging](/blog/android-paging): Paging 3, Hilt and RxJava, for a movie grid that loads as you scroll.
+10. [Journal](/blog/android-journal): Firebase Auth, Firestore and Storage, for a journal with sign-up.
+11. [Chat](/blog/android-chat): the Firebase Realtime Database, with groups and live messages.
+
+I started learning Android on Udemy, with Abbass Masri's Android course (Master Coding), and these apps follow it, one new idea per app. Each post builds the app again, runs it on an Android emulator and marks every result: ✅ ran, or 📘 from the code or docs only. Parts without a link aren't written yet.
+
+</Callout>
+
+{/* series:end */}
+
+<Callout type="note" title="How this was run, and how to read the labels">
+
+Same setup as [part 1](/blog/android-currency-converter): Gradle 9.3.1 from the project's wrapper, Android Gradle Plugin 9.1.1 and Android Studio's JDK (OpenJDK 21.0.10) on Windows 11, and a Pixel 4a emulator with **Android 17 (API 37)**, 1080 × 2340 px at 440 dpi. Claude Code drove the emulator with `adb`, read the screen with `uiautomator dump`, and read the crashes with `adb logcat`.
+
+- **✅ ran:** built and run on that emulator on 6 December 2026.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The app expects a PHP script and a MySQL database on the development machine, and neither is in the repo. So a small Node server on `127.0.0.1`, port 80, stood in for them, returning the same JSON shape; the emulator reaches that address as `10.0.2.2`. The five questions in the screenshots are mine. The same server could also answer with a 404 or an empty list, to test those cases. The readme's PHP and MySQL route wasn't run.
+
+The fixes and experiments were made on a local copy. The repo on GitHub is unchanged.
+
+</Callout>
+
+## The goal: a quiz whose questions live on a server
+
+The point of the app is in the readme's own words: storing the questions on a server "means you can add, edit, or remove questions without re-shipping the app." The app fetches the list once, shows question 1, and moves through the list on each tap of Next. When the button says Finish, it opens a second screen with "Your Score is : x/y" and a Back to Quiz button.
+
+<Callout type="analogy" title="A marker with the answer key one row out">
+
+Picture a marker with a stack of answer papers and an answer key. They mark question 1 correctly, then their finger slips down a row on the key. From question 2 on, each answer is compared with the key for the *next* question. At the end they look back up for the last one. Only questions 1 and 5 are marked against their own answers, so a perfect paper gets 2 out of 5. That is this app's scoring, as the run showed.
+
+</Callout>
+
+## Setup
+
+The build commands are the ones from [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line). ✅ The build finished with `BUILD SUCCESSFUL`. The app also needs something answering at `http://10.0.2.2/quiz/myquizapi.php`; see [Reproduce this yourself](#reproduce-this-yourself) for the small server I used.
+
+## The ideas, shown on this app
+
+### 10.0.2.2: the emulator's name for your computer
+
+```java title="RetrofitInstance.java (shortened) and QuestionsAPI.java"
+String baseUrl = "http://10.0.2.2/quiz/";
+...
+return new Retrofit.Builder()
+    .baseUrl(baseUrl)
+    .addConverterFactory(GsonConverterFactory.create())
+    .build();
+
+public interface QuestionsAPI {
+    @GET("myquizapi.php")
+    Call<QuestionList> getQuestions();
+}
+```
+
+Inside the emulator, `127.0.0.1` is the emulated phone itself. The emulator's networking docs list `10.0.2.2` as a 📘 "Special alias to your host loopback interface (127.0.0.1 on your development machine)". So a web server on your computer's port 80 answers at `http://10.0.2.2/`. That also means the app only works on the emulator; a real phone would need your computer's address on the local network.
+
+### Plain HTTP has to be allowed
+
+The address is `http`, not `https`. 📘 "Starting with Android 9 (API level 28), cleartext support is disabled by default." The app opts back in with a network security config, referenced from the manifest:
+
+```xml title="res/xml/network_security_config.xml"
+<network-security-config>
+    <base-config cleartextTrafficPermitted = "true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+```
+
+A `base-config` applies to every host, so this allows plain HTTP to any server, not just the development machine. The readme notes that it's "a *development-only* setting". The fix narrows it.
+
+### A JSON array straight into a list
+
+```java title="QuestionList.java and Question.java (shortened)"
+public class QuestionList extends ArrayList<Question> {
+}
+
+public class Question {
+    @SerializedName("question")       @Expose private String question;
+    @SerializedName("option1")        @Expose private String option1;
+    ...
+    @SerializedName("correct_option") @Expose private String correctOption;
+}
+```
+
+The server returns a JSON array of objects, and `QuestionList` is simply an `ArrayList<Question>`, so Gson fills it directly. `correct_option` holds the *text* of the right option, such as `"4"`, and the app compares it with the text of the radio button you picked.
+
+### The repository, the ViewModel and LiveData
+
+```java title="QuizRepository.java and QuizViewModel.java (shortened)"
+public LiveData<QuestionList> getQuestionsFromAPI(){
+    MutableLiveData<QuestionList> data = new MutableLiveData<>();
+    Call<QuestionList> response = questionsAPI.getQuestions();
+    response.enqueue(new Callback<QuestionList>() {
+        @Override
+        public void onResponse(Call<QuestionList> call, Response<QuestionList> response) {
+            QuestionList list = response.body();
+            data.setValue(list);
+        }
+        @Override
+        public void onFailure(Call<QuestionList> call, Throwable throwable) {
+        }
+    });
+    return data;
+}
+
+public QuizViewModel() {
+    questionListLiveData = repository.getQuestionsFromAPI();
+}
+```
+
+The request starts in the ViewModel's constructor, so it runs once per ViewModel; the readme points out that this is the right place. The ViewModel outlives a rotation, so the list does too. Whatever the server sends, including nothing, goes straight into the `LiveData`.
+
+![Where the questions come from. MainActivity observes QuizViewModel, which asks QuizRepository to load the questions; the repository has Retrofit send GET /quiz/myquizapi.php to http://10.0.2.2, which the emulator maps to port 80 on the development machine's own 127.0.0.1. The readme describes Apache running a PHP script that reads a MySQL table; that script and database are not in the repo, so for this run a small Node server on the same address returned the same JSON: an array of objects with question, option1 to option4 and correct_option. Gson turns the array into a QuestionList and the repository sets it on its LiveData.](/images/app-development/android-apps/android-quiz/server.svg)
+
+### The quiz loop lives in the activity
+
+```java title="MainActivity.java, DisplayNextQuestions() (shortened)"
+static int result = 0;
+static int totalQuestions = 0;
+int  i = 0;
+
+if (binding.btnNext.getText().equals("Finish")){
+    Intent i = new Intent(MainActivity.this, ResultsActivity.class);
+    startActivity(i);
+    finish();
+}
+int selectedOption = binding.radioGroup.getCheckedRadioButtonId();
+if (selectedOption != -1){
+    RadioButton radioButton = findViewById(selectedOption);
+    if ((questionList.size() -i) > 0){
+        totalQuestions = questionList.size();
+        if(radioButton.getText().toString().equals(questionList.get(i).getCorrectOption())){
+            result++;
+            binding.txtResult.setText("Correct Answers: "+result);
+        }
+        if (i ==0){
+            i++;
+        }
+        binding.txtQuestion.setText("Question "+(i+1)+ " : "+ questionList.get(i).getQuestion());
+        ... // the four options
+        if(i == (questionList.size() -1)){
+            binding.btnNext.setText("Finish");
+        }
+        binding.radioGroup.clearCheck();
+        i++;
+    }else{
+        if (radioButton.getText().toString().equals(questionList.get(i-1).getCorrectOption())){
+            result++;
+            ...
+        }
+    }
+}else{
+    Toast.makeText(this, "You need to make a selection", Toast.LENGTH_SHORT).show();
+}
+```
+
+The position `i` is a field of the activity, and the score lives in two `static` fields that `ResultsActivity` reads directly. Question 1 is shown by a separate method, `DisplayFirstQuestion()`, from the `LiveData` observer.
+
+## What the emulator showed
+
+### Five right answers, a score of 2/5
+
+✅ I answered all five questions correctly: 4, 15, 3, 17 and 42.
+
+![Three screenshots of the original app. Left: Question 2 : 5 × 3 = ?, with Correct Answers: 1 at the bottom after a right first answer. Middle: Question 5 : 6 × 7 = ?, with the button now reading Finish and the count still at Correct Answers: 1 after three more right answers. Right: the results screen, Your Score is : 2/5, with its title Result pressed against the status bar.](/images/app-development/android-apps/android-quiz/two-out-of-five.webp)
+
+The count went to 1 after question 1 and stayed there through question 5, and the results screen said **2/5**. Follow `i` through the code:
+
+- **Tap 1.** `i` is 0, so question 1's answer is checked: right. Then `if (i == 0) i++` makes `i` 1, question 2 is shown, and the `i++` at the end makes it 2.
+- **Taps 2 to 4.** Question `i` is on screen, but `i` already points at the next one, so your answer to question 2 is checked against question 3's answer, and so on: wrong each time.
+- **Finish.** `size() - i` is now 0, so the `else` branch checks against `get(i - 1)`, which is question 5 itself: right.
+
+![Five right answers, a score of 2/5. Each column is one tap on Next or Finish. Tap 1: question 1 is on screen, the answer 4 is checked against question 1, correct, and i goes from 0 to 2. Tap 2: question 2 is on screen and the answer 15 is checked against question 3's answer 3, wrong. Tap 3: the answer 3 is checked against question 4's answer 17, wrong. Tap 4: the answer 17 is checked against question 5's answer 42, wrong. Tap 5, Finish: the answer 42 is checked against get(i - 1), question 5, correct. The score is 2 out of 5.](/images/app-development/android-apps/android-quiz/off-by-one.svg)
+
+**Correction: it doesn't make the math work out.** The readme says the double increment "skips question 1's text but is what makes the math work out". Neither part holds. ✅ The screens showed questions 1 to 5 in order, so no text is skipped; the double increment only leaves `i` one ahead of the question on screen. And the math is off for every question but the first and the last.
+
+The Finish branch has its own surprise: it has no `return`. After `startActivity()` and `finish()`, the method carries on and scores the last answer. ✅ That point still reached the results screen (2/5, not 1/5), because the new screen reads the `static` score in its `onCreate`, which runs after the click has been handled. And ✅ tapping Finish with no answer chosen opened the results anyway, at 1/5, with the "You need to make a selection" toast on top of them.
+
+### A stopped, missing or empty server closes the app
+
+✅ With nothing listening on port 80, the request failed and the empty `onFailure` did nothing. The screen showed "Ready for the Challenge?", four radio buttons with no text, and the word "correct" at the bottom, which is the layout's placeholder for the score line. Here the readme is right so far. But the blank radio buttons can still be tapped. ✅ Picking one and tapping Next closed the app:
+
+```text title="adb logcat -d -s AndroidRuntime:E, server stopped, then an option and Next (✅, shortened)" output
+E AndroidRuntime: FATAL EXCEPTION: main
+E AndroidRuntime: java.lang.NullPointerException: Attempt to invoke interface method 'int java.util.List.size()' on a null object reference
+E AndroidRuntime: 	at com.vineetganti.thequizapp.MainActivity.DisplayNextQuestions(MainActivity.java:99)
+E AndroidRuntime: 	at com.vineetganti.thequizapp.MainActivity$1.onClick(MainActivity.java:56)
+```
+
+No list ever arrived, so `questionList` is still `null` at line 99. **Correction:** the readme says that when the call fails "the UI sits there forever showing 'Ready for the Challenge?'". It sits there until the first tap on Next with an option picked.
+
+✅ Next, the server answered `404 Not Found`, which is what a web server sends when the `quiz` folder isn't there. The app closed at launch:
+
+```text title="adb logcat -d -s AndroidRuntime:E, HTTP 404 (✅, shortened)" output
+E AndroidRuntime: FATAL EXCEPTION: main
+E AndroidRuntime: java.lang.NullPointerException: Attempt to invoke virtual method 'java.lang.Object com.vineetganti.thequizapp.model.QuestionList.get(int)' on a null object reference
+E AndroidRuntime: 	at com.vineetganti.thequizapp.MainActivity$2.onChanged(MainActivity.java:73)
+```
+
+A 404 is still an answer from the server, so Retrofit called `onResponse`, not `onFailure`. ✅ `response.body()` was `null`, the repository put that `null` into the `LiveData`, and the observer called `get(0)` on it. After this second crash in a row, ✅ Android showed "TheQuizApp keeps stopping".
+
+✅ Then the server answered with an empty array, `[]`, which is what an empty `math_table` would give:
+
+```text title="adb logcat -d -s AndroidRuntime:E, an empty list (✅, shortened)" output
+E AndroidRuntime: FATAL EXCEPTION: main
+E AndroidRuntime: java.lang.IndexOutOfBoundsException: Index 0 out of bounds for length 0
+```
+
+![Three screenshots. Left: the original app with the server stopped, showing Ready for the Challenge?, four blank radio buttons, a Next button, and the placeholder word correct at the bottom. Middle: the system dialog TheQuizApp keeps stopping, with App info and Close app. Right: the fixed app given a 404, showing The quiz server answered with HTTP 404. and a Retry button.](/images/app-development/android-apps/android-quiz/no-questions.webp)
+
+![Three ways the server can let the app down, and what each build did. Server not running: the original's onFailure is empty, so the screen waits on Ready for the Challenge?, and picking an option and tapping Next throws a NullPointerException on questionList.size(); the fix shows Couldn't reach the quiz server. with a Retry button. HTTP 404: the original gets a null body, sets it on the LiveData, and the observer's get(0) throws a NullPointerException at launch; the fix shows The quiz server answered with HTTP 404. HTTP 200 with an empty array: the original's get(0) throws IndexOutOfBoundsException at launch; the fix shows The quiz server has no questions yet. All six were run.](/images/app-development/android-apps/android-quiz/failures.svg)
+
+### Rotation restarts the quiz
+
+✅ On question 3, after two right answers (counted as 1, because of the scoring bug), I turned the emulator to landscape. The screen showed question 1 again, and the score line was back to the placeholder "correct". No new request reached the server: the ViewModel kept the list, as it should. But `i` is a field of the activity, which is recreated, and `onCreate` sets the two static fields back to 0. The readme says as much: "Currently, rotating mid-quiz restarts you at question 1." ✅ Confirmed.
+
+### Landscape: two options and no Next button
+
+✅ In landscape, the screen fit the title, the question, and two of the four options, with the "correct" line drawn over them. The other two options and the Next button were below the bottom edge, and the layout has no `ScrollView`, so there was no way to reach them.
+
+![Two landscape screenshots. Top, the original: Quiz App, Question 1: 2 + 2 = ?, the options 3 and 4 at the bottom edge with the word correct drawn over them, and no Next button. Bottom, the fixed app scrolled down: the four options for question 3 with 3 selected, the Next button, and Correct answers: 2.](/images/app-development/android-apps/android-quiz/landscape.webp)
+
+The title takes much of that height. Its tag sets both `layout_margin="100dp"` and `layout_marginTop="64dp"`, and 📘 "If both layout_margin and any of layout_marginLeft, layout_marginRight, layout_marginStart, layout_marginEnd, layout_marginTop, and layout_marginBottom are also specified, the layout_margin value will take precedence over the edge-specific values." ✅ The title's top edge was at 275 px, which is 100 dp, not 64.
+
+Two more layout details, 📘 from the code. The question and the first option set `textSize="30dp"` while the other options use `sp`, and 📘 "The sp unit is the same size as a dp, by default, but it resizes based on the user's preferred text size." So those two ignore the phone's text size setting. And the radio group has a fixed height of 192 dp; ✅ each option measured 132 px, 48 dp, so four of them fill it exactly at the default text size, leaving no room for larger text.
+
+### Back returns to an old score
+
+✅ From the results screen, Back to Quiz started a new quiz. `adb shell dumpsys activity activities` then listed `MainActivity` on top of `ResultsActivity`: the results screen was never closed. ✅ Pressing the system Back key on the new quiz showed "Your Score is : 2/5" again. 📘 "When the user performs the back action, the current activity is popped from the top of the stack and destroyed", and what's under it comes back. The readme lists this exact mistake as a general pitfall: "Forgetting to finish the previous Activity when navigating 'back' via a new Intent — fills the back stack."
+
+![The back stack after a quiz. Before the fix: the results screen is the only screen left after Finish; Back to Quiz starts a new MainActivity on top of it without closing it, so the system Back key returns to the old score, 2/5. After the fix: Back to Quiz starts MainActivity and calls finish() on the results screen, so the new quiz is the only screen, and Back leaves the app.](/images/app-development/android-apps/android-quiz/back-stack.svg)
+
+Smaller things, all ✅ in the screenshots: the first question is labelled "Question 1:" and the rest "Question 2 :", with a space before the colon. The score line shows the placeholder "correct" until the first right answer. And the app targets API 36, so Android 17 draws it edge to edge; the results screen's title has a 30 dp margin and sits against the 136 px status bar, as in [part 1](/blog/android-currency-converter).
+
+## The fix, tested on a local copy
+
+Changes on a scratch branch of my clone; nothing was pushed.
+
+```java title="QuizViewModel.java, after the fix (shortened)"
+public class QuizViewModel extends ViewModel {
+    private final QuizRepository repository = new QuizRepository();
+    private int index = 0;   // the question on screen
+    private int score = 0;
+
+    public QuizViewModel() {
+        repository.load();   // once per ViewModel
+    }
+
+    public Question current() { return getQuestions().getValue().get(index); }
+    public int getNumber()    { return index + 1; }
+    public int getTotal()     { return getQuestions().getValue().size(); }
+    public int getScore()     { return score; }
+    public void retry()       { repository.load(); }
+    ...
+
+    // Scores the answer to the question on screen; returns true if another question follows
+    public boolean answer(String chosen) {
+        if (chosen.equals(current().getCorrectOption())) {
+            score++;
+        }
+        if (index + 1 < getTotal()) {
+            index++;
+            return true;
+        }
+        return false;
+    }
+}
+```
+
+```diff title="QuizRepository.java"
+-    public LiveData<QuestionList> getQuestionsFromAPI(){
+-        MutableLiveData<QuestionList> data = new MutableLiveData<>();
++    private final MutableLiveData<List<Question>> questions = new MutableLiveData<>();
++    private final MutableLiveData<String> error = new MutableLiveData<>();
++    ...
++    // Sends one request; the answer arrives later in questions or error
++    public void load() {
++        error.setValue(null);
+         ...
+             QuestionList list = response.body();
+-            data.setValue(list);
++            if (!response.isSuccessful() || list == null) {
++                error.setValue("The quiz server answered with HTTP " + response.code() + ".");
++            } else if (list.isEmpty()) {
++                error.setValue("The quiz server has no questions yet.");
++            } else {
++                questions.setValue(list);
++            }
+         ...
+-        public void onFailure(Call<QuestionList> call, Throwable throwable) {
+-        }
++        public void onFailure(Call<QuestionList> call, Throwable throwable) {
++            Log.w("QuizRepository", "request failed", throwable);
++            error.setValue("Couldn't reach the quiz server.");
++        }
+```
+
+```java title="MainActivity.java, after the fix (onCreate shortened)"
+binding.btnNext.setEnabled(false);   // until the questions arrive
+quizViewModel.getQuestions().observe(this, questions -> {
+    binding.btnNext.setEnabled(true);
+    showQuestion();
+});
+quizViewModel.getError().observe(this, message -> {
+    if (message == null) return;
+    binding.txtQuestion.setText(message);
+    binding.btnNext.setText("Retry");
+    binding.btnNext.setEnabled(true);
+});
+binding.btnNext.setOnClickListener(view -> onNextClicked());
+
+private void onNextClicked() {
+    if (quizViewModel.getError().getValue() != null) {
+        ... // back to "Ready for the Challenge?", then
+        quizViewModel.retry();
+        return;
+    }
+    int selectedOption = binding.radioGroup.getCheckedRadioButtonId();
+    if (selectedOption == -1) {
+        Toast.makeText(this, "You need to make a selection", Toast.LENGTH_SHORT).show();
+        return;
+    }
+    RadioButton radioButton = findViewById(selectedOption);
+    if (quizViewModel.answer(radioButton.getText().toString())) {
+        showQuestion();
+        return;
+    }
+    // That was the last question: pass the score to the results screen
+    Intent intent = new Intent(this, ResultsActivity.class);
+    intent.putExtra(ResultsActivity.EXTRA_SCORE, quizViewModel.getScore());
+    intent.putExtra(ResultsActivity.EXTRA_TOTAL, quizViewModel.getTotal());
+    startActivity(intent);
+    finish();
+}
+
+private void showQuestion() {
+    Question question = quizViewModel.current();
+    int number = quizViewModel.getNumber();
+    int total = quizViewModel.getTotal();
+    binding.txtQuestion.setText("Question " + number + " of " + total + ": " + question.getQuestion());
+    ... // the four options
+    binding.radioGroup.clearCheck();
+    binding.txtResult.setText("Correct answers: " + quizViewModel.getScore());
+    binding.btnNext.setText(number == total ? "Finish" : "Next");
+}
+```
+
+```diff title="ResultsActivity.java"
+-        binding.txtAnswer.setText("Your Score is : "
+-                +MainActivity.result
+-                +"/"+MainActivity.totalQuestions);
++        int score = getIntent().getIntExtra(EXTRA_SCORE, 0);
++        int total = getIntent().getIntExtra(EXTRA_TOTAL, 0);
++        binding.txtAnswer.setText("Your Score is : " + score + "/" + total);
+         ...
+-                startActivity(intent);
++            startActivity(new Intent(this, MainActivity.class));
++            finish();   // so Back doesn't return to an old score
+```
+
+```diff title="activity_main.xml and network_security_config.xml"
+-    <androidx.constraintlayout.widget.ConstraintLayout
+-        android:layout_height="match_parent" ...>
++    <ScrollView
++        android:layout_height="match_parent"
++        android:fillViewport="true" ...>
++    <androidx.constraintlayout.widget.ConstraintLayout
++        android:layout_height="wrap_content">
+     ...
+-            android:textSize="30dp"
++            android:textSize="30sp"
+-            android:layout_height="192dp"
++            android:layout_height="wrap_content"
+-            android:text="correct"
++            android:text=""
++            app:layout_constraintTop_toBottomOf="@+id/btnNext"
++            app:layout_constraintVertical_bias="1"
+
+-    <base-config cleartextTrafficPermitted = "true"> ... </base-config>
++    <domain-config cleartextTrafficPermitted="true">
++        <domain includeSubdomains="false">10.0.2.2</domain>
++    </domain-config>
+```
+
+- **One index, kept in the ViewModel.** `index` is always the question on screen, and `answer()` checks against that question before moving on. 📘 A ViewModel "caches state and persists it through configuration changes", so a rotation keeps the position and the score, not only the list.
+- **Finish needs an answer and returns.** The last tap goes through `answer()` like the others, and only then opens the results. There's no code left after `finish()`.
+- **The score travels in the Intent**, not in `static` fields, as the readme's own suggestions propose. 📘 `finish()` is described as "Call this when your activity is done and should be closed", and the results screen now calls it after starting a new quiz.
+- **Every server answer has a screen.** A failure, a non-2xx answer, a missing body and an empty list each set a message. The activity shows it in place of the question, and Next becomes Retry. Next stays disabled until there's something to answer.
+- **The layout scrolls** in a `ScrollView` with `fillViewport`, as in [part 5](/blog/android-quadratic-solver). Text sizes are in `sp`. The radio group wraps its options. The score line sits at the bottom but never above the button. The question text also gets 20 dp side margins and centred lines, so a two-line message wraps inside the screen.
+- **Edge to edge:** both screens are padded by the system bars, with the same insets listener as part 7.
+- **Plain HTTP to one host.** 📘 A `domain-config` is "Configuration used for connections to specific destinations, as defined by the `domain` elements." So only `10.0.2.2` may use `http`, and every other host still needs HTTPS. ✅ The app still loaded its questions from `10.0.2.2` with it.
+
+![Three screenshots of the fixed app. Left: Question 1 of 5: 2 + 2 = ?, with Correct answers: 0 at the bottom and the content below the status bar. Middle: Question 5 of 5 with Finish, after Finish was tapped with no answer chosen: the quiz stays on question 5 and the toast You need to make a selection shows. Right: the results screen, Your Score is : 5/5, with the title Result clear of the status bar.](/images/app-development/android-apps/android-quiz/after-the-fix.webp)
+
+| Test (✅) | Before | After |
+| --- | --- | --- |
+| Five right answers | 2/5; the count stuck at 1 from question 2 | 5/5; the count goes 0, 1, 2, 3, 4 |
+| First answer wrong, the rest right | (not run) | 4/5 |
+| Finish with no answer chosen | The results open at 1/5, under a toast | Stays on question 5, with the toast |
+| Server stopped | Waits; the first Next with an option picked: `NullPointerException` | "Couldn't reach the quiz server." and Retry; Retry after starting the server loads question 1 |
+| HTTP 404 | `NullPointerException` at launch | "The quiz server answered with HTTP 404." |
+| An empty list | `IndexOutOfBoundsException` at launch | "The quiz server has no questions yet." |
+| Rotate on question 3 | Back to question 1, score wiped; 0 requests | Still question 3, score 2, the chosen answer kept; 0 requests |
+| Landscape | Two options visible, Next unreachable | Scrolls to all four options and Next |
+| Back to Quiz, then Back | The old score, 2/5 | Leaves the app |
+
+## Reproduce this yourself
+
+**✅** means I ran the step on 6 December 2026. **📘** means it's from the docs or the readme and I didn't run it that way.
+
+1. **Get the code.** ✅ `git clone https://github.com/vineetganti/TheQuizApp.git`
+2. **Give it a server.** ✅ Anything that answers `GET /quiz/myquizapi.php` on port 80 of your computer with a JSON array works. This is the shape of the server I used (Node, no packages):
+
+   ```js title="quizserver.mjs (shortened)"
+   import http from "node:http";
+   const questions = [
+     { question: "2 + 2 = ?", option1: "3", option2: "4", option3: "5", option4: "6", correct_option: "4" },
+     // ... four more
+   ];
+   http.createServer((req, res) => {
+     if (req.url !== "/quiz/myquizapi.php") { res.writeHead(404); return res.end(); }
+     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+     res.end(JSON.stringify(questions));
+   }).listen(80, "127.0.0.1");
+   ```
+
+   ✅ On Windows 11 it ran without extra setup; 📘 other systems may need administrator rights for port 80. 📘 Or follow the readme: Apache, PHP and MySQL with a `my_quiz_db` database, a `math_table` table and its `myquizapi.php`, after fixing the three typos it lists.
+3. **Build, install and start it.** ✅ As in [part 1](/blog/android-currency-converter#setup-building-it-from-the-command-line); the package is `com.vineetganti.thequizapp`.
+4. **Try the cases.** ✅ Answer every question correctly and read the score. Rotate with `adb shell settings put system user_rotation 1` (with `accelerometer_rotation` set to 0). Stop the server, or make it answer 404 or `[]`, and read `adb logcat -d -s AndroidRuntime:E`.
+5. **Apply the fix** ✅ and repeat step 4.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| No questions, "Ready for the Challenge?" forever | Nothing answers at `10.0.2.2:80`, and `onFailure` is empty | Start the server; show the error in the app |
+| `NullPointerException` at `questionList.size()` | Next tapped before any list arrived | Disable Next until the questions arrive |
+| `NullPointerException` at `get(0)` at launch | A non-2xx answer; `body()` is `null` | Check `isSuccessful()` and `null` before using the body |
+| `IndexOutOfBoundsException` at launch | The server sent `[]` | Treat an empty list as an error |
+| `localhost` doesn't reach your server | Inside the emulator, `localhost` is the emulator | Use `10.0.2.2` |
+| Right answers marked wrong | The index points one past the question on screen | One index, advanced after checking |
+| The quiz restarts on rotation | Position and score live in the activity | Keep them in the ViewModel |
+| Back shows an old score | The results screen was never finished | `finish()` after starting the new quiz |
+| Next unreachable in landscape | No `ScrollView` | Wrap the content in a `ScrollView` |
+
+## What I learned
+
+- **Every way a server can answer needs a screen.** Stopped, missing and empty each crashed the original differently, and only one of them went through `onFailure`.
+- **A 404 is a response, not a failure.** Retrofit called `onResponse` with a `null` body, which is why the empty `onFailure` never even ran.
+- **Two counters for one position is one too many.** The double `i++` was there to make one index serve both "the question on screen" and "the next question", and it broke the scoring for every question but the first and last.
+- **A ViewModel only keeps what you put in it.** It kept the list across a rotation; the position and score were in the activity, so they were lost.
+- **"Correct" needs a test, not a read.** The readme describes this method carefully and still got its result wrong; one run with all the right answers settled it.
+
+## What I'd do differently
+
+- Put the server in the repo: the PHP script and a SQL file with the table and its questions, or a plain JSON file, so anyone can run the app.
+- Check the answers on the server. The readme warns that sending `correct_option` to the phone means "the user can intercept the response and see the correct answer".
+- Move the scoring into a plain Java class with a unit test. A test that answers every question correctly would have caught 2/5 straight away.
+- Use HTTPS and a real address before the app leaves the emulator, and drop the `domain-config` for `10.0.2.2` from release builds.
+- Show whether each answer was right before moving on, and which option was correct.
+
+## Summary
+
+The Quiz app fetches its questions with Retrofit from a PHP script on the development machine, which the emulator reaches at `10.0.2.2`. It needs a network security config for plain HTTP, and Gson reads the JSON array straight into a `QuestionList`. The list sits in a ViewModel's `LiveData`, while the quiz's position and score sit in the activity and in `static` fields. Built again and run on an Android 17 emulator against a small stand-in server, five right answers scored 2/5, because the first tap moves the index past the question on screen. A stopped server, a 404 and an empty list each closed the app. Rotating restarted the quiz, landscape hid the Next button, and Back after a new quiz returned to the old score. The readme's claims that the double increment makes the math work out, and that a failed call leaves the screen waiting forever, were corrected. One index in the ViewModel, a score passed in the Intent, an error message with Retry, a scrolling layout, `finish()` on the results screen and plain HTTP for `10.0.2.2` only fixed all of it on a local copy.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **`10.0.2.2`** | The emulator's address for your computer's `127.0.0.1` | `RetrofitInstance` |
+| **Cleartext and network security config** | Plain HTTP is off by default from Android 9; a config turns it on per host | `network_security_config.xml` |
+| **`List` subclass for a JSON array** | Gson fills `QuestionList extends ArrayList<Question>` directly | The model |
+| **`onResponse` vs `onFailure`** | Any HTTP answer, 404 included, goes to `onResponse` | The 404 crash |
+| **ViewModel state** | Survives a rotation, but only what's stored in it | The restart on rotation |
+| **Intent extras** | Pass values to the next screen instead of `static` fields | The score |
+| **The back stack** | Screens you start pile up until something finishes them | The old score |
+| **`layout_margin` precedence** | It overrides `layout_marginTop` and the other edges | The title's 100 dp |
+| **`sp` vs `dp`** | `sp` follows the user's text size; `dp` doesn't | The question text |
+| **`ScrollView` with `fillViewport`** | Fills the screen when short, scrolls when long | Landscape |
+
+### Test yourself
+
+<details>
+<summary>All five answers were right. Why was the score 2/5, and which two questions counted?</summary>
+
+Questions 1 and 5. The first tap checks question 1 correctly and then adds 1 to `i` twice, leaving it one ahead of the question on screen. Taps 2 to 4 compare your answer with the next question's answer. Finish takes the `else` branch, which checks `get(i - 1)`, the question actually on screen.
+
+</details>
+
+<details>
+<summary>The server sent a 404. Why didn't the empty onFailure keep the app waiting, as it did when the server was stopped?</summary>
+
+A 404 is a response, so Retrofit called `onResponse`, not `onFailure`. `response.body()` was `null`, the repository put it into the `LiveData`, and the observer's `get(0)` threw a `NullPointerException`. `onFailure` runs when there is no usable HTTP answer at all, as with the refused connection when the server was stopped.
+
+</details>
+
+<details>
+<summary>After a rotation, no new request went out, yet the quiz was back at question 1. Why?</summary>
+
+The ViewModel survived, so its `LiveData` still held the list, and the new activity showed question 1 from it. The position `i` is a field of the activity, which was recreated, and `onCreate` set the static score back to 0. The fix keeps the position and the score in the ViewModel too.
+
+</details>
+
+<details>
+<summary>Why does the app use 10.0.2.2 and not localhost, and what would change on a real phone?</summary>
+
+Inside the emulator, `localhost` and `127.0.0.1` are the emulated phone. `10.0.2.2` is the emulator's alias for the development machine's `127.0.0.1`, where the server runs. A real phone would need the computer's address on the local network, and that address would also need to be allowed in the network security config.
+
+</details>
+
+<details>
+<summary>After Back to Quiz, why did the Back key show the old score, and what single call fixes it?</summary>
+
+Back to Quiz started a new `MainActivity` on top of `ResultsActivity` without closing it, so the results screen stayed underneath. Back destroyed the new quiz and showed what was under it. Calling `finish()` on the results screen after starting the new quiz removes it from the stack.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Abbass Masri's Android course (Master Coding), on Udemy. My copy and its readme are at [vineetganti/TheQuizApp](https://github.com/vineetganti/TheQuizApp).
+- **Libraries:** [Retrofit](https://square.github.io/retrofit/), [Gson](https://github.com/google/gson)
+- **Android:** [emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address), [network security configuration](https://developer.android.com/privacy-and-security/security-config), [ViewModel overview](https://developer.android.com/topic/libraries/architecture/viewmodel), [`LiveData`](https://developer.android.com/reference/androidx/lifecycle/LiveData), [tasks and the back stack](https://developer.android.com/guide/components/activities/tasks-and-back-stack), [`Activity.finish()`](https://developer.android.com/reference/android/app/Activity#finish()), [`ViewGroup.MarginLayoutParams`](https://developer.android.com/reference/android/view/ViewGroup.MarginLayoutParams), [screen densities and `sp`](https://developer.android.com/training/multiscreen/screendensities), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge)

@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "from": "keyboard",
+      "to": "EditText",
+      "type": "data"
+    },
+    {
+      "from": "tap Convert",
+      "to": "toDouble()",
+      "type": "request"
+    },
+    {
+      "from": "EditText",
+      "to": "toDouble()",
+      "type": "data"
+    },
+    {
+      "from": "toDouble()",
+      "to": "× 0.95",
+      "type": "data"
+    },
+    {
+      "from": "× 0.95",
+      "to": "resultText",
+      "type": "data"
+    }
+  ]
+}

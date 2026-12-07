@@ -1,0 +1,240 @@
+---
+title: "I Am Poor: a first iOS screen with a label and a lump of coal, laid out for one iPhone"
+description: "My first iOS app, from Dr Angela Yu's iOS course (London App Brewery) on Udemy: one screen with a green title and a picture of coal, built in Interface Builder without a line of my own Swift. Read from the project files, since it can't be built on Windows: the storyboard places both views at fixed points for a 393-point-wide iPhone, so they'd sit off-centre on an iPad and the coal would be mostly cut off with the phone turned sideways."
+date: "2026-12-06"
+section: "app-development"
+tags: ["iOS", "Swift", "UIKit", "Interface Builder", "Xcode"]
+---
+
+This is the smallest app in this section: one screen, a green "I Am Poor" title, and a picture of a lump of coal under it. Nothing to tap, nothing to type. It was my first iOS app, and it's built without writing any Swift: the whole screen lives in a storyboard file that Xcode's Interface Builder draws and edits.
+
+I started learning app development on Udemy, and I built this app while following **Dr Angela Yu's iOS course (London App Brewery)** there. All credit for the app and the teaching goes to her. My copy is at [github.com/vineetganti/I-Am-Poor](https://github.com/vineetganti/I-Am-Poor). It has no readme, so this post is written from the project files. The Android apps I built next, on another Udemy course, are in [Android, one app at a time](/blog/series/android-apps).
+
+<Callout type="note" title="TL;DR">
+
+- **The app:** one view controller whose screen is defined in `Main.storyboard`: a `UILabel` saying "I Am Poor" in 40-point Helvetica Neue, system green, and a `UIImageView` showing `coal` from the asset catalog. The three Swift files are Xcode's template, unchanged.
+- **Not run:** iOS apps build in Xcode, which runs only on macOS, and this site is built on Windows. Everything below is 📘, read from the storyboard, the asset catalog and the project settings.
+- **What the storyboard shows:** both views have fixed frames and no Auto Layout constraints. They're centred on the 393 × 852 point iPhone the storyboard was laid out for, but the project also targets iPad and allows landscape. On an iPad they'd sit near the top-left corner, and with the phone turned sideways only the top 31 points of the coal's 128-point frame would be on screen.
+- **Also:** the background is the system background colour, which follows Dark Mode, and the coal is dark grey, so at night it would nearly disappear.
+- **How I'd fix it (not run):** put the two views in a vertical stack view centred in the safe area, and give the coal a variant for the dark appearance or the screen a fixed light background.
+
+</Callout>
+
+<Callout type="note" title="How this was checked, and how to read the labels">
+
+This app wasn't built or run. Xcode is a Mac app, and this post was written on Windows 11, so there's no iOS Simulator here. Instead, Claude Code read the project's files: `Main.storyboard` (XML), the asset catalog's JSON and images, `Info.plist` and `project.pbxproj`.
+
+- **📘 code or docs:** read in the project files or taken from Apple's linked documentation, not run.
+
+There's no ✅ in this post. Where a sentence says what would happen on a device, it's worked out from the numbers in the storyboard.
+
+</Callout>
+
+## The goal: one screen, no code
+
+The app shows a title and a picture, and that's all. The point is the tools: an Xcode project, a storyboard you lay out by dragging views onto a canvas, an asset catalog for images, and an app icon in every size iOS asks for. Xcode 15.2 created the project (`CreatedOnToolsVersion = 15.2`), for iOS 17.2 and later, in Swift 5, for iPhone and iPad.
+
+<Callout type="analogy" title="A poster pinned by its top-left corner">
+
+The storyboard is like a poster on a wall, with a title and a picture pinned on. Each one is pinned only by its top-left corner, measured from the poster's top-left corner, and the poster was designed for one size of wall. On that wall, everything looks centred. Hang the same poster on a wider wall, and the title and the picture stay where they were pinned, near the left. Turn the wall on its side, and the picture hangs off the bottom. Auto Layout is the other way to pin things: "keep this in the middle", "keep this 49 points below that", which works on any wall.
+
+</Callout>
+
+## Setup
+
+📘 You need a Mac with Xcode 15.2 or later. Clone the repo, open `I Am Poor.xcodeproj`, pick an iPhone simulator, and run. The simulator needs no signing; to run on your own iPhone, choose your own team under Signing & Capabilities, since the project names mine. The steps are in [Reproduce this yourself](#reproduce-this-yourself).
+
+## The ideas, shown on this app
+
+### What's in the project
+
+| File | What it does |
+| --- | --- |
+| `AppDelegate.swift` | Marked `@main`, so the app starts here; Xcode's template, unchanged |
+| `SceneDelegate.swift` | Sets up the app's window; the template, unchanged |
+| `ViewController.swift` | The screen's class; `viewDidLoad` only calls `super` |
+| `Base.lproj/Main.storyboard` | The screen itself: the label and the image view |
+| `Base.lproj/LaunchScreen.storyboard` | What iOS shows while the app starts; empty |
+| `Assets.xcassets` | The app icon in 19 sizes, the `coal` image in three, and an empty accent colour |
+| `Info.plist` | The scene setup, which names `Main` as the storyboard to load |
+| `I Am PoorTests`, `I Am PoorUITests` | Xcode's empty test templates |
+
+So the only things I made are in the storyboard and the asset catalog. That's the lesson of a first app: you can put a screen together before writing code.
+
+### A storyboard is XML that Interface Builder draws
+
+Xcode shows `Main.storyboard` as a canvas with the screen on it. On disk, it's XML. This is the screen, shortened:
+
+```xml title="Main.storyboard (shortened)"
+<viewController id="BYZ-38-t0r" customClass="ViewController" customModule="I_Am_Poor" ...>
+    <view key="view" contentMode="scaleToFill" id="8bC-Xf-vdC">
+        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+        <subviews>
+            <label ... fixedFrame="YES" text="I Am Poor" ... translatesAutoresizingMaskIntoConstraints="NO" id="C7J-ph-uzC">
+                <rect key="frame" x="107" y="266" width="178" height="47"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <fontDescription key="fontDescription" name="HelveticaNeue" family="Helvetica Neue" pointSize="40"/>
+                <color key="textColor" systemColor="systemGreenColor"/>
+            </label>
+            <imageView ... contentMode="scaleAspectFit" ... fixedFrame="YES" image="coal" translatesAutoresizingMaskIntoConstraints="NO" id="uBI-bH-hIq">
+                <rect key="frame" x="76" y="362" width="240" height="128"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+            </imageView>
+        </subviews>
+        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+    </view>
+</viewController>
+```
+
+`customClass="ViewController"` ties this screen to `ViewController.swift`, and `initialViewController="BYZ-38-t0r"` at the top of the file makes it the first screen. 📘 The storyboard's preview device is `retina6_12`, a 393 × 852 point iPhone, and the numbers in each `<rect>` are points on that screen.
+
+### Points, pixels and the three coal images
+
+Sizes in iOS are in points, not pixels. 📘 Apple: "The default logical coordinate space is measured using points." A Retina screen packs two or three pixels into each point across, and "For standard-resolution displays, the scale factor is 1.0 and one point equals one pixel." So the asset catalog holds the same picture three times:
+
+| File | Pixels | For a scale of |
+| --- | --- | --- |
+| `coal.png` | 151 × 128 | 1× |
+| `coal@2x.png` | 302 × 256 | 2× |
+| `coal@3x.png` | 453 × 384 | 3× |
+
+All three are 151 × 128 points, and iOS picks the one that matches the screen. The image view is 240 × 128 points with `scaleAspectFit`, so the picture keeps its shape: 📘 it fills the full 128-point height, 151 points wide, with about 44 points of empty space on each side.
+
+### Where the views go when the screen is a different size
+
+📘 The storyboard has no `<constraints>` anywhere. Each view has a fixed frame and an autoresizing mask of `flexibleMaxX` and `flexibleMaxY`: the space to its right and below it may change, but its distance from the top-left corner and its own size stay the same. That's how a view without constraints keeps its place when its superview gets a new size, for example on a different device or after a rotation.
+
+## What the project files show
+
+### Centred on one iPhone only
+
+The label's centre is at 107 + 178 ÷ 2 = 196 points from the left, and the image view's at 76 + 240 ÷ 2 = 196. The screen in the storyboard is 393 points wide, so its centre is at 196.5. Both are centred, on that screen.
+
+📘 But `TARGETED_DEVICE_FAMILY = "1,2"` means iPhone and iPad, and the iPhone may be used in portrait and both landscape orientations. Worked out from the frames:
+
+| Screen | The views' centre | The screen's centre | What you'd see |
+| --- | --- | --- | --- |
+| 393 × 852, as laid out | 196 | 196.5 | Centred |
+| 375 points wide | 196 | 187.5 | 8.5 points right of centre |
+| 440 points wide | 196 | 220 | 24 points left of centre |
+| An iPad upright, 820 × 1180 | 196 | 410 | In the top-left quarter |
+| The same iPhone sideways, 852 × 393 | 196 | 426 | Left of centre, and the coal cut off |
+
+Sideways, the screen is 393 points tall. The image view starts 362 points down and is 128 points tall, so only its top 31 points would be on screen.
+
+![The same two frames on three screens, drawn to scale from Main.storyboard; the app was not run. On the 393 by 852 point screen the storyboard was laid out for, the I Am Poor label (178 by 47 points, 107 points from the left and 266 from the top) and the coal image view (240 by 128 points, 76 from the left and 362 from the top) are both centred. On an iPad held upright, 820 by 1180 points, they keep the same distance from the top-left corner, so they sit in the top-left quarter, far from the centre line. With the phone turned sideways, 852 by 393 points, the label still fits, but the image view starts 362 points down on a screen 393 points tall, so only its top 31 points are on screen.](/images/app-development/ios-i-am-poor/layout.svg)
+
+### Dark coal on a background that turns dark
+
+The screen's background is `systemBackgroundColor`, which 📘 Apple describes as "The color for the main background of your interface". It's white in light mode, and like the other system colours it changes in Dark Mode, to black. The project doesn't opt out of Dark Mode, so the app follows the phone's setting. The green title stays readable on black, but the coal is drawn in dark grey and near-black, so on a black background it would nearly disappear.
+
+### The app icon
+
+The asset catalog has the icon as 19 PNG files, one per size iOS asks for, from 20 × 20 to 1024 × 1024 pixels: a lump of coal with a long grey shadow on white.
+
+## How I'd fix it (not run)
+
+Nothing here was built, so these are steps to try, not a tested change:
+
+1. **Stack the two views.** 📘 In Interface Builder, select the label and the image view, then Editor ▸ Embed In ▸ Stack View. A `UIStackView` is, in Apple's words, "A streamlined interface for laying out a collection of views in either a column or a row." Make it vertical, with 49 points of spacing, the gap between the label's bottom (313) and the image's top (362).
+2. **Centre the stack.** 📘 Add two alignment constraints: horizontally and vertically in the safe area. The stack is 47 + 49 + 128 = 224 points tall, so it fits even in the 393-point height of a phone turned sideways.
+3. **Keep the image's size.** 📘 Give the image view a width of 240 and a height of 128, so the stack doesn't stretch it.
+4. **Handle Dark Mode.** 📘 Either set the view's background to a fixed light colour, or give `coal` a second image for the dark appearance in the asset catalog. Apple's page on images covers this: "Import images into your project, manage their appearances and variations, and load them at runtime."
+
+📘 Apple's Auto Layout guide sums up why this works: "Auto Layout dynamically calculates the size and position of all the views in your view hierarchy, based on constraints placed on those views."
+
+## Reproduce this yourself
+
+**📘** All of these are untried here; they need a Mac.
+
+1. **Get the code.** `git clone https://github.com/vineetganti/I-Am-Poor.git`.
+2. **Open it.** Open `I Am Poor.xcodeproj` in Xcode 15.2 or later.
+3. **Run it.** Choose an iPhone simulator and run. The screen should show the green title and the coal.
+4. **Rotate it.** Turn the simulator to landscape and look for the coal near the bottom edge.
+5. **Try an iPad.** Run it on an iPad simulator and look for the pair near the top-left corner.
+6. **Try Dark Mode.** Switch the simulator's appearance to dark and look for the coal.
+7. **Apply the fix** from the section above and repeat steps 3 to 6.
+
+## Things that can trip you up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Centred in Xcode's canvas, off-centre on another device | Fixed frames, laid out for a 393-point-wide screen | Constraints, or a stack view centred in the safe area |
+| The picture is cut off in landscape | Its frame starts 362 points down; the sideways screen is 393 tall | The same constraints |
+| The coal vanishes in Dark Mode | The system background turns black, and the coal is dark | A fixed background, or a dark-appearance image |
+| A blank image view | The asset's name and the storyboard's `image="coal"` differ | Use the asset catalog's exact name |
+| A signing error on your own iPhone | The project names my development team | Choose your team under Signing & Capabilities |
+
+## What I learned
+
+- **A screen can be all layout.** This app has no code of its own. Every visible thing is in the storyboard and the asset catalog.
+- **Points aren't pixels.** One 151 × 128 point image needs three files for three screen densities, and the layout works in points throughout.
+- **Looking centred isn't being centred.** The canvas showed one device, and fixed frames looked right on it. Only constraints say "centre", rather than "107 points from the left".
+- **System colours change.** `systemBackgroundColor` is white only in light mode, so a dark picture on it needs a plan for Dark Mode.
+
+## What I'd do differently
+
+- **Constraints from the first screen,** even for a two-view app, and a look at the canvas with a different device and in landscape before calling it done.
+- **Dark Mode in the check,** since the app targets iOS 17.2, where every phone has it.
+- **Fewer targets, or a layout for each.** If the app isn't meant for iPad, `TARGETED_DEVICE_FAMILY` could be iPhone only; if it is, the layout has to fit an iPad too.
+
+## Summary
+
+I Am Poor is a one-screen iOS app from Dr Angela Yu's iOS course (London App Brewery) on Udemy: a green "I Am Poor" label and a picture of coal, laid out in a storyboard without any Swift of my own. It couldn't be built here, so this post reads the files. They show a screen laid out for one 393 × 852 point iPhone, with two views at fixed frames and no constraints, in a project that also targets iPad and allows landscape. Worked out from the frames, the pair would sit in the top-left quarter of an upright iPad, and with the phone sideways only the top 31 points of the coal's frame would show. The background follows Dark Mode, where the dark coal would nearly vanish. A vertical stack view centred in the safe area, with a fixed-size image, and a dark-appearance image or a fixed background, would fix all three; those steps are untested.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+| --- | --- | --- |
+| **Storyboard** | A screen's layout as XML that Interface Builder draws | `Main.storyboard` |
+| **`UILabel`, `UIImageView`** | A view for text and a view for a picture | The title and the coal |
+| **Asset catalog** | Images and icons, by name, with one file per scale | `coal`, the app icon |
+| **Points and scale** | Layout units; a 2× or 3× screen draws each point with more pixels | The three coal files |
+| **Frame** | A view's position and size in its superview | The fixed `<rect>`s |
+| **Autoresizing mask** | Which margins and sizes may change when the superview resizes | `flexibleMaxX`, `flexibleMaxY` |
+| **Auto Layout** | Constraints that say where views go on any screen | The fix |
+| **`UIStackView`** | Lays out views in a column or a row | The fix |
+| **`systemBackgroundColor`** | The main background, which follows Dark Mode | The vanishing coal |
+
+### Test yourself
+
+<details>
+<summary>Why does the asset catalog have three coal pictures?</summary>
+
+Layout is in points, and a screen draws each point with one, two or three pixels across, depending on its scale. The same 151 × 128 point picture is stored at 1×, 2× and 3× (151 × 128, 302 × 256 and 453 × 384 pixels), and iOS picks the one that matches the screen, so it looks sharp everywhere.
+
+</details>
+
+<details>
+<summary>The label is centred in Xcode's canvas. Why wouldn't it be on an iPad?</summary>
+
+It has a fixed frame, 107 points from the left, and no constraint. Its autoresizing mask keeps its distance from the top-left corner and its size when the screen gets bigger. On a 393-point-wide screen that puts its centre in the middle; on an iPad 820 points wide, it stays at 196 points, far left of the centre at 410.
+
+</details>
+
+<details>
+<summary>What would you see with the phone turned sideways?</summary>
+
+The screen becomes 852 points wide and 393 tall. The label, 266 to 313 points down, still fits, left of centre. The image view starts 362 points down and is 128 tall, so only its top 31 points are on screen, and most of the coal is cut off.
+
+</details>
+
+<details>
+<summary>Where does the app say which screen to show first?</summary>
+
+The project settings and `Info.plist` name `Main` as the main storyboard, and the storyboard's `initialViewController` attribute points at the one view controller in it, whose `customClass` is `ViewController`. No Swift code chooses the screen.
+
+</details>
+
+<details>
+<summary>Why might the coal disappear at night?</summary>
+
+The background is `systemBackgroundColor`, which turns black when the phone is in Dark Mode, and the app doesn't opt out. The coal is drawn in dark grey and near-black, so it would barely show against black. A fixed light background, or a lighter coal image for the dark appearance, fixes it.
+
+</details>
+
+## Sources
+
+- **The course and the code:** Dr Angela Yu's iOS course (London App Brewery), on Udemy. My copy is at [vineetganti/I-Am-Poor](https://github.com/vineetganti/I-Am-Poor).
+- **Apple, UIKit:** [`UIScreen.scale`](https://developer.apple.com/documentation/uikit/uiscreen/scale), [`UIView.AutoresizingMask`](https://developer.apple.com/documentation/uikit/uiview/autoresizingmask), [`UIStackView`](https://developer.apple.com/documentation/uikit/uistackview), [`UIColor.systemBackground`](https://developer.apple.com/documentation/uikit/uicolor/systembackground), [supporting Dark Mode](https://developer.apple.com/documentation/uikit/supporting-dark-mode-in-your-interface)
+- **Apple, Xcode:** [adding images to your Xcode project](https://developer.apple.com/documentation/xcode/adding-images-to-your-xcode-project), [the Auto Layout guide](https://developer.apple.com/library/archive/documentation/UserExperience/Conceptual/AutolayoutPG/index.html)

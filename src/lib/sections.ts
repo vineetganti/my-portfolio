@@ -16,6 +16,11 @@ export interface Series {
   slug: string;
   title: string;
   description: string;
+  /**
+   * Planned number of parts, for a series published before all its parts are written. Posts then show
+   * their `seriesOrder` as the part number ("Part 6 of 11") rather than their place among the posts so far.
+   */
+  parts?: number;
 }
 
 export const SECTIONS: Section[] = [
@@ -36,6 +41,12 @@ export const SECTIONS: Section[] = [
     title: "Data Engineering",
     description:
       "The SQL and pipeline patterns behind warehouses and lakehouses: modeling, loading, history, change data and data quality.",
+  },
+  {
+    slug: "app-development",
+    title: "App Development",
+    description:
+      "Learning to build mobile apps one small app at a time, which I started on Udemy: Android in Java and Kotlin, a first iOS screen, and ultxt, a private messenger in progress.",
   },
   {
     slug: "build-logs",
@@ -80,6 +91,19 @@ export const SERIES: Series[] = [
       "A practice bank for the SQL data engineering runs on, from DDL to whole pipelines, with every answer run on real sample data.",
   },
   {
+    slug: "android-apps",
+    title: "Android, one app at a time",
+    description:
+      "Eleven small Android apps in learning order, each adding one idea: screens, intents, lists, data binding, Room and MVVM, Retrofit, Paging 3 and Hilt, and Firebase. Built while following Abbass Masri's Android course (Master Coding) on Udemy, where I started learning, and run again on an emulator for these posts.",
+    parts: 11,
+  },
+  {
+    slug: "building-ultxt",
+    title: "Building ultxt",
+    description:
+      "ultxt is a private messenger I'm building, where a PIN made from a key on your phone takes the place of a phone number. The repo is a 2,330-line build guide and the first files of the app. This series builds what the guide gives, runs it on an Android emulator and fixes what breaks.",
+  },
+  {
     slug: "building-this-site",
     title: "Building this site",
     description:
@@ -99,6 +123,12 @@ export function getSection(slug: string): Section | undefined {
 
 export function getSeries(slug: string): Series | undefined {
   return SERIES.find((s) => s.slug === slug);
+}
+
+/** "9 posts", or "2 of 11 parts" while a series with planned `parts` is still being written. */
+export function seriesCountLabel(info: Series, written: number): string {
+  if (info.parts && info.parts > written) return `${written} of ${info.parts} parts`;
+  return `${written} ${written === 1 ? "post" : "posts"}`;
 }
 
 /** Series metadata, falling back to a title made from the slug if it isn't listed. */

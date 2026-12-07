@@ -1,0 +1,22 @@
+{
+  "steps": [
+    {
+      "from": "EditText × 3",
+      "to": "MyEquation",
+      "label": "setA()",
+      "type": "data"
+    },
+    {
+      "from": "Solve! button",
+      "to": "MyEquation",
+      "label": "click",
+      "type": "request"
+    },
+    {
+      "from": "MyEquation",
+      "to": "TextView",
+      "label": "notifyPropertyChanged",
+      "type": "data"
+    }
+  ]
+}
