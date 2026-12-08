@@ -46,7 +46,7 @@ export const SECTIONS: Section[] = [
     slug: "app-development",
     title: "App Development",
     description:
-      "Learning to build mobile apps one small app at a time, which I started on Udemy: Android in Java and Kotlin, a first iOS screen, and ultxt, a private messenger in progress.",
+      "Learning to build mobile apps one small app at a time, which I started on Udemy: Android in Java and Kotlin, a first iOS screen, ultxt, a private messenger in progress, and Memex, my own reading app for iPhone.",
   },
   {
     slug: "build-logs",
@@ -102,6 +102,12 @@ export const SERIES: Series[] = [
     title: "Building ultxt",
     description:
       "ultxt is a private messenger I'm building, where a PIN made from a key on your phone takes the place of a phone number. The repo is a 2,330-line build guide and the first files of the app. This series builds what the guide gives, runs it on an Android emulator and fixes what breaks.",
+  },
+  {
+    slug: "building-memex",
+    title: "Building Memex",
+    description:
+      "Memex is my personal iPhone app that picks 10 articles a day and learns only from how I read them: active time and scroll depth, no ratings and no source lists. Built with Claude Code in a public repo: a pipeline on GitHub Actions that grades articles with Claude on my subscription, Postgres on Supabase, and an Expo app handed over to Xcode.",
   },
   {
     slug: "building-this-site",

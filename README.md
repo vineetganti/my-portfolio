@@ -74,7 +74,7 @@ Three layers, each with one job:
 | Layer | Answers | Set in | Examples |
 | --- | --- | --- | --- |
 | **Section** | Which shelf is this on? | `section:` in frontmatter, defined in `src/lib/sections.ts` | AI & LLMs, Systems & Engineering, Data Engineering, App Development, Build Logs, Essays & Ideas |
-| **Series** | What's the reading order? | `series:` and `seriesOrder:` in frontmatter | LLM Architectures (6 posts), Agentic AI (14), Database Engineering (14), Data Engineering SQL (6), Building this site (9), Android, one app at a time (11), Building ultxt (3), MIT Distributed Systems (1 so far) |
+| **Series** | What's the reading order? | `series:` and `seriesOrder:` in frontmatter | LLM Architectures (6 posts), Agentic AI (14), Database Engineering (14), Data Engineering SQL (6), Building this site (9), Android, one app at a time (11), Building ultxt (3), Building Memex (4), MIT Distributed Systems (1 so far) |
 | **Tag** | What is it about, in detail? | `tags:` in frontmatter | Strands, MCP, Rust |
 
 - `/blog` shows every section, every series and the latest posts. `/blog/topic/<section>` and `/blog/series/<series>` list one section or series.
@@ -131,7 +131,7 @@ The nine-part *Building this site* series (`site-*` and `second-brain-pipeline`)
 
 The *Android, one app at a time* series (`android-*`) turns the learning readmes in my Android app repos into posts, in learning order. Each app is built again and run on an emulator, and results are marked ✅ ran or 📘 from the code or docs. Diagrams come from `scripts/build-log/diagrams/android-apps/` through the same `draw.mjs`, and `node scripts/build-log/android-callouts.mjs` writes the series list into every part, listing parts not yet written without a link. Screenshots are WebP, in `public/images/app-development/android-apps/<post-slug>/`.
 
-Two more kinds of post share the section. *I Am Poor* (`ios-i-am-poor`) is a standalone iOS post, read from the Xcode project's files because Xcode doesn't run on Windows, with diagrams in `scripts/build-log/diagrams/app-development/`. *Building ultxt* (`ultxt-*`, three parts) is about my own messenger project rather than a course app: it builds what the project's readme gives, runs it, and fixes what breaks on local branches that are never pushed. Its diagrams are in `scripts/build-log/diagrams/building-ultxt/`, and its series list is written by hand in each part. ultxt is also the only app with a project card.
+Two more kinds of post share the section. *I Am Poor* (`ios-i-am-poor`) is a standalone iOS post, read from the Xcode project's files because Xcode doesn't run on Windows, with diagrams in `scripts/build-log/diagrams/app-development/`. *Building ultxt* (`ultxt-*`, three parts) is about my own messenger project rather than a course app: it builds what the project's readme gives, runs it, and fixes what breaks on local branches that are never pushed. Its diagrams are in `scripts/build-log/diagrams/building-ultxt/`, and its series list is written by hand in each part. *Building Memex* (`memex-*`, four parts) is the build log of Memex, my personal iPhone reading app, from the plan to the handover for Xcode. Its labels are ✅ re-run for the post, 📜 from the session log at the time and 📘 from the code or docs, its diagrams are in `scripts/build-log/diagrams/building-memex/`, its screenshots (WebP, status bar cropped) are in `public/images/app-development/building-memex/<post-slug>/`, and its series list is written by hand in each part. ultxt and Memex are the apps with project cards.
 
 ### Flash cards
 
@@ -143,6 +143,7 @@ Everything done so far, newest first. Dates are from the git history.
 
 | Date | What changed |
 | --- | --- |
+| 2026-12-08 | **Building Memex.** A four-part series on Memex, my personal iPhone app that picks 10 articles a day and learns only from reading time and scroll depth, built in a public repo with Claude Code. Part 1 covers the plan (three revisions), the repo's author-name fix and the model test (Haiku and Sonnet both at AUC 0.66 on 94 old ratings); part 2 the pool on Supabase, the free checks before Claude (a domain gate at AUC 0.83) and four runs to the first green one; part 3 the learning, the streak and a saved-memory test that a 6-topic pool couldn't fail for the right reason; part 4 the Expo app, the push entitlement, an EAS update without its settings, Memex view and the handover guides. New project card: Memex. |
 | 2026-12-07 | **Building ultxt.** A three-part series on ultxt, my private messenger project, whose repo is a 2,330-line build guide and 246 lines of Kotlin. Part 1 got it to build and launch (a library not on Maven Central, a missing Application class, four native libraries not 16 KB aligned); part 2 measured the PIN derivation (about half of all PINs started with 1) and tested the readme's relay on localhost (anyone could listen as any PIN); part 3 pasted in the seven screens and tapped every button. Each fix was tested on a local copy and the GitHub repo is unchanged. New project card: ultxt. |
 | 2026-12-06 | **App Development section.** A new section for mobile apps, which I started learning on Udemy. *Android, one app at a time* has eleven small Android apps from Abbass Masri's course (Master Coding) in learning order, each built again and run on an Android 17 emulator: the runs found what the readmes don't say, such as a decimal point the field drops, 0 in a lottery draw, every tap opening four screens, a missing INTERNET permission, five right answers scored 2/5, and Firebase projects that refuse every read, each fixed and re-tested on a local copy (the two Firebase apps against the Firebase emulators). *I Am Poor*, a first iOS screen from Dr Angela Yu's course (London App Brewery), is read from its project files. Palette diagrams replace the readmes' Mermaid charts. |
 | 2026-11-18 | **Memex and a Nuggets card.** Second brain is now Memex at `/memex`, with a line on Vannevar Bush's 1945 memex at the top of the page; `/second-brain` and its feed redirect permanently, and the pipeline's links point at the new address. Nuggets left the header and became a scrollable card under the home page intro. |
@@ -168,7 +169,7 @@ Everything done so far, newest first. Dates are from the git history.
 
 ### Content today
 
-69 posts: 20 in AI & LLMs (two series), 20 in Data Engineering (two series), 15 in App Development (two series and one post), 10 in Build Logs (one series), 2 in Systems & Engineering and 2 in Essays & Ideas. 9 project cards.
+73 posts: 20 in AI & LLMs (two series), 20 in Data Engineering (two series), 19 in App Development (three series and one post), 10 in Build Logs (one series), 2 in Systems & Engineering and 2 in Essays & Ideas. 10 project cards.
 
 ## Open items
 

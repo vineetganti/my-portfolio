@@ -1,0 +1,308 @@
+---
+title: "Memex, part 4: an Expo app on a free Apple ID, an update without its settings, and guides that check themselves"
+description: "Part 4 of Building Memex. The app is Expo with generated native code, run in Expo Go from Windows and later in Xcode on a Mac. Sign-in became email and password because one-time codes need your own mail server. A plugin had to be listed before expo-notifications to remove the push entitlement a free Apple ID can't sign. The first EAS update shipped without the Supabase settings, which only comparing exact values in the bundle could show. Memex view lays articles out in the app's colours on the phone only, and eleven guides, checked in CI, hand the repo over to Xcode."
+date: "2026-12-08"
+section: "app-development"
+series: "building-memex"
+seriesOrder: 4
+tags: ["Memex", "Expo", "React Native", "iOS", "Documentation"]
+---
+
+The pipeline from [parts 2](/blog/memex-pool-and-daily-job) and [3](/blog/memex-learning-from-reading) writes 10 cards a day. This part is the app that shows them and sends back how I read them. It was built on Windows, where Xcode doesn't run, for an iPhone with no paid Apple developer account. It had to work in Expo Go first, and later in Xcode on a Mac, without Claude Code.
+
+![Today in the app, from top to bottom, in three screenshots. Left: Updated 14:55, No streak yet, and cards from Paytm Engineering and Anthropic, each with its source, 4 min and topic, a summary, a save button and a reading progress bar. Middle: further cards from cult.fit, Pinterest Engineering and Microsoft Research; the Microsoft Research card carries a From Nov 2026 label, which marks a back-dated pick, and a dot marks unread cards. Right: a card labelled Something different, from Psyche, marked read with a tick; two more From Nov 2026 cards from Hugging Face and the ECB blog; and the end card, That's today's 10. New picks tomorrow at about 05:30. The blue gear in the top corner is Expo Go's developer button, not part of the app, and on the first screen it covers the Clear button.](/images/app-development/building-memex/memex-iphone-app-and-handover/today.webp)
+
+<Callout type="note" title="TL;DR">
+
+- **The stack:** Expo SDK 58, React Native 0.88 and expo-router, in TypeScript. `ios/` is generated from `app.config.ts` and never committed. The Slate & Teal theme was chosen on the phone from three schemes, and a test checks WCAG contrast for all of them.
+- **Sign-in:** email and password. One-time codes need your own SMTP server on Supabase, and magic links and Sign in with Apple need capabilities a free Apple ID can't sign.
+- **Push entitlement:** a plugin removes the `aps-environment` that expo-notifications adds. 📜 Listed after it, `npx expo config --type introspect` still showed the entitlement; listed before it, it showed none.
+- **The update without its settings:** `eas update --environment production` doesn't build in the local `.env`. 📜 The bundle had neither exact value, but a search for the variable names still found two. `npm run publish-update` now passes the values in and checks the uploaded bytes.
+- **Memex view:** Mozilla's Readability lays the publisher's page out in the app's colours, on the phone only, with credit kept and the original one tap away.
+- **The handover:** eight guides in `docs/` and three READMEs, with a docs check in CI that fails when a guide names a file, heading or command that doesn't exist.
+
+</Callout>
+
+<Callout type="info" title="Building Memex">
+
+1. [From feed to app](/blog/memex-from-feed-to-app): the plan, the public repo, the author-name fix, and choosing the grading model.
+2. [The pool and the daily job](/blog/memex-pool-and-daily-job): Postgres on Supabase, free checks before Claude, sources that look after themselves, and four runs to the first green one.
+3. [Learning from reading](/blog/memex-learning-from-reading): from time and scroll to a score, a taste profile rebuilt every morning, the 10 picks, the streak, and measuring how much a save should count.
+4. **The iPhone app and the handover** (this post): Expo, sign-in, the push entitlement, an update without its settings, Memex view, and guides that check themselves.
+
+</Callout>
+
+<Callout type="note" title="How to read the labels">
+
+- **✅ re-run:** checked again on 8 December 2026 for this post.
+- **📜 from the log:** what the session recorded at the time.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The screenshots were taken on my iPhone in Expo Go, with the status bar cropped. The blue gear in each one is Expo Go's developer button, not part of the app. My Supabase URL, keys and the Expo project's details are left out.
+
+</Callout>
+
+## The goal: an app I can carry to a Mac
+
+Three constraints shaped every choice:
+
+- **No Mac yet.** Everything had to run in Expo Go on the iPhone, from Windows.
+- **A free Apple ID later.** Xcode can install apps with a free Personal Team, but it can't sign some capabilities, push notifications among them, and the install lasts 7 days.
+- **No Claude Code in Xcode.** The repo has to explain itself well enough that I can change it alone.
+
+[Expo](https://docs.expo.dev/) fits all three. The app is TypeScript; Expo Go runs it on the phone during development; and `npx expo prebuild` generates the `ios/` project from `app.config.ts` whenever it's needed, so native settings live in one file and `ios/` is never committed or merged.
+
+<Callout type="analogy" title="A kit, not a built shed">
+
+Committing `ios/` would be like shipping a built shed: every change means taking walls apart. Generating it from `app.config.ts` is shipping the kit with its instructions. On the Mac, I build the shed from the kit, and if I want a different window, I change the instructions and build it again.
+
+</Callout>
+
+## Build: the screens
+
+The app has five screens: **Today** (the 10 cards), the **Reader**, **Saved**, **Past days** and **Settings**. The Reader opens each article from the publisher's own site in `react-native-webview`, not Safari View Controller, because Safari View Controller hides scroll position and time from the app, and those are the only signals Memex learns from. A small script injected into the page reports only scroll position and touches, never the page's content. Readings are queued on the phone and sent every 30 seconds and when the app goes to the background, with ids made on the phone so a retry can't count twice.
+
+### Choosing the look on the phone
+
+Phase 4 started with a checkpoint, not screens: a **Theme preview** that showed Today in three schemes, in light and dark, on the phone. I chose **Slate & Teal**. The other two stay in Settings. Every scheme lives in `app/src/theme/schemes.ts`, and a unit test checks [WCAG contrast](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) in both modes: 4.5:1 for text, 3:1 for large text, icons and borders that carry meaning.
+
+That checkpoint caused my first confusion. After the theme was chosen and the data layer was written, I opened the app and still saw the preview (📜: "I still see the previous phase's theme preview and not the updated app"). Nothing was broken: the screens simply hadn't been built yet. The first day's cards were picked by running only the job's learn-and-pick step, and then the screens followed.
+
+### Sign-in: from codes to a password
+
+The plan was a 6-digit code by email: no password, and no capability a free Apple ID can't sign. Supabase's built-in mail could send a magic link, but to put the code in the email I had to edit the template to include `{{ .Token }}`, and Supabase asked for a custom SMTP server first (📜). Magic links open the app through a link, and Sign in with Apple needs a capability, so both were out too.
+
+**Decision: email and password,** with sign-ups turned off and the one user created in the Supabase dashboard. For one reader, that's the smallest thing that works.
+
+### The app's access, granted column by column
+
+In [part 2](/blog/memex-pool-and-daily-job) the app's roles couldn't read anything in the pool. The app needs some of it, so commit `72bac4d` grants exactly that and no more, down to columns where it matters (📘, from the migrations):
+
+```sql title="supabase/migrations (shortened)"
+grant select, insert (article_id, collection), delete on public.saves to authenticated;
+grant select (finished_at, ok) on public.runs to authenticated;
+```
+
+The app can see when the last run finished and whether it worked, for "Updated 14:55", without seeing the run's error text. It can save and unsave, but it can only set the article and the collection: the reader id defaults to `auth.uid()`, the signed-in user, and row-level security allows only rows where `reader_id = auth.uid()`.
+
+### Saved, with topics and collections
+
+![Three screenshots. Left: the Reader in Memex view, showing Anthropic's post How we built Claude Code auto mode with the site's name above the title, the date, and body text in the app's colours, over a toolbar with Aa, save, share and open in Safari. Middle: Saved, grouped by Topics: Infrastructure, 1, with the Paytm CDN article, and The brain and behaviour, 1, with the Psyche gaslighting article, marked read. Right: Saved, grouped by Collections: Not in a collection, 2, with the same two articles. The blue gear in the top corner of each is Expo Go's developer button, not part of the app.](/images/app-development/building-memex/memex-iphone-app-and-handover/reader-saved.webp)
+
+I asked for saving during the build ("add a feature to save an article and view saved articles in a separate section"). It's its own tab, with a save button on each card as well as in the Reader, and the list can be grouped by topic or by collection. [Part 3](/blog/memex-learning-from-reading) has what saves do to tomorrow's picks.
+
+## Failure: the push entitlement
+
+The daily reminder is a local notification, scheduled on the phone, so it needs no server. But `expo-notifications` adds the `aps-environment` entitlement to the iOS project anyway, and a free Personal Team can't sign the Push Notifications capability. So a small config plugin, `app/plugins/withoutPushEntitlement.js`, removes it.
+
+`npx expo config --type introspect` shows the config after every plugin has run, without generating `ios/`, which makes it testable on Windows. The first try listed the plugin *after* expo-notifications, which seemed natural (📜):
+
+```text title="introspect, the plugin listed after expo-notifications (📜)" output
+ios.entitlements: {"aps-environment":"development"}
+modResults entitlements: {"aps-environment":"development"}
+```
+
+The entitlement was still there. That pointed to the mods running in the reverse of the listed order, so the plugin went *before* expo-notifications, and introspect showed `{}`.
+
+![Removing the push entitlement. A free Apple Personal Team cannot sign an app with the Push Notifications capability, and expo-notifications adds aps-environment to the entitlements. First try: the removal plugin listed after expo-notifications in app.config.ts; npx expo config --type introspect still showed aps-environment development. Second try: the removal plugin listed before expo-notifications; introspect showed an empty entitlements object. Entitlement mods run in the reverse of the listed order, so the plugin listed first runs last.](/images/app-development/building-memex/memex-iphone-app-and-handover/entitlement-order.svg)
+
+The order is now pinned by a comment in `app.config.ts` that says why, and by the introspect check in the handover guide. I didn't find the reverse order stated in Expo's docs, so it's recorded here as observed, not as documented.
+
+## Failure: an update without its settings
+
+[EAS Update](https://docs.expo.dev/eas-update/eas-cli/) publishes the app's JavaScript so the phone runs the newest version without my PC. Expo Go opens it from a link. The first update opened on the phone and said the app had no Supabase settings yet.
+
+Before that, the same message had a simpler cause. I'd asked Claude Code to commit the two values so I could run the app (📜). It declined, because they don't need committing: Expo reads `app/.env` from disk when it builds, and committing would only put them in a public repo. A check that printed only whether each value was set showed the key line was empty on disk; it had been pasted but not saved.
+
+This time `.env` was complete. The question was what had reached the phone, so Claude Code opened the uploaded Hermes bundle and compared it with `.env`, without printing either (📜):
+
+```text title="The bundle check, before the fix (📜)" output
+exact url in bundle: False | exact key in bundle: False | env var names left in bundle: 2
+```
+
+Neither value was in the bundle, and the variable *names* were still there, unreplaced. The cause: since SDK 55, `eas update` requires `--environment`, and with it the build takes its variables from that EAS environment, not from the local `.env`. The fix is a script, `npm run publish-update`, that reads `app/.env`, refuses to publish if a value is empty, passes the `EXPO_PUBLIC_` values to the build itself, and then checks the uploaded bytes:
+
+```js title="app/scripts/publish.mjs (shortened)"
+// The check: every needed value is inside the bundle that was just uploaded.
+const ok = bundles.length > 0 && bundles.every((f) => {
+  const bytes = readFileSync(join(dir, f));
+  return NEEDED.every((k) => bytes.includes(Buffer.from(publicVars[k])));
+});
+```
+
+After the fix, both values were in the bundle (📜), and the app signed in.
+
+![Publishing an update, before and after. Before: eas update with --environment production, which SDK 55 and later require, builds from the EAS environment and does not read the local app/.env. The uploaded bundle held neither exact value and still had two references to the EXPO_PUBLIC_SUPABASE names, so the app on the phone said it had no Supabase settings. After: npm run publish-update reads app/.env, refuses to publish without both values, passes the EXPO_PUBLIC values to the build, then opens the uploaded Hermes bundle and checks that it contains both exact values, without printing them. The check reported both present.](/images/app-development/building-memex/memex-iphone-app-and-handover/publish-fix.svg)
+
+The detail worth keeping: a search for `EXPO_PUBLIC_SUPABASE` would have found matches in the broken bundle too. Only checking for the exact values told a working bundle from a broken one.
+
+### The channel, for a build made in Xcode
+
+Expo Go is told which update to open by the link. A build made in Xcode has to know its channel itself. For a project whose native code is generated, Expo's [guide to building locally](https://docs.expo.dev/eas-update/build-locally/) puts it in `app.config.ts` as a request header, which prebuild writes into `Expo.plist`:
+
+```ts title="app/app.config.ts (shortened)"
+updates: { url: `https://u.expo.dev/${projectId}`, requestHeaders: { "expo-channel-name": "production" } },
+```
+
+The runtime version is `exposdk:58.0.0` for now, because Expo Go only opens updates made for its SDK. The handover switches it to the `appVersion` [policy](https://docs.expo.dev/eas-update/runtime-versions/) for the Xcode build.
+
+## Build: Memex view
+
+Publishers' pages each look different, and some are hard to read on a phone. I asked how ethical it would be to show them in the app's theme instead. The answer was: for personal use, much like Safari's Reader or Firefox's Reader View, as long as the publisher keeps the visit and the credit. That became five rules before any code (📜): personal use only; credit kept, with the site's name above the title and a credit line below; the publisher's images load from their site; paywalls and login walls are never bypassed; and the extracted text never leaves the phone.
+
+![How Memex view works. The Reader loads the original page from the publisher, so the visit and the images are theirs. Once it has loaded, the app injects Mozilla's Readability, vendored as a string, into that page. If Readability finds less than 800 characters of article text, a teaser, a login wall or a page it cannot handle, the original stays and the app shows a note. Otherwise the script removes scripts, forms, event handlers, style, class and id attributes and javascript links, writes a new page in the app's colours with the site's name above the title and a credit line below, and runs the reading tracker again, so time and depth keep counting and depth now measures the article itself. The Aa button switches between the two, and the choice is kept per site. Nothing is sent anywhere.](/images/app-development/building-memex/memex-iphone-app-and-handover/memex-view.svg)
+
+[Mozilla's Readability](https://github.com/mozilla/readability) (Apache-2.0) does the extraction. It's vendored as a string by `app/scripts/vendor-readability.mjs` and injected into the page after the original has loaded. Too little text (under 800 characters) means a teaser or a wall, so the original stays. The **Aa** button switches between the two, and the choice is remembered per site.
+
+### The test environment that wouldn't load
+
+The extraction is worth testing on real HTML, which needs a DOM. The usual way in Jest is a `@jest-environment jsdom` docblock at the top of the test file. With the React Native preset, it failed before any test ran (📜):
+
+```text title="npx jest src/lib/readerView.test.ts (📜, shortened)" output
+FAIL src/lib/readerView.test.ts
+  ● Test suite failed to run
+    TypeError: Cannot redefine property: window
+      at Object.<anonymous> (node_modules/@react-native/jest-preset/jest/setup.js:12:8)
+```
+
+The React Native preset's setup defines `window` itself, and jsdom's environment had already defined it. The fix kept the preset and built a jsdom window inside the test instead: `new JSDOM(html)`, then ran the script against that window. ✅ The tests check that the credit line is there, that event handlers, `javascript:` links and the page's navigation are gone, that the title is escaped text rather than markup, that the tracker runs again, that a short page keeps the original, and that the choice is remembered per site.
+
+## Build: the handover
+
+On the Mac I'll have Xcode and no Claude Code, so the repo has to answer my questions. Commit `ca43e5d` finished the guides:
+
+| Guide | What it's for |
+|---|---|
+| `docs/HANDOVER.md` | **Start here:** the Mac checklist, signing with a free Personal Team, a Release build that runs without the Mac, the weekly reinstall, and three first changes with exact files |
+| `docs/ARCHITECTURE.md` | the pieces, where each runs, a day's timeline, the tables and the secrets |
+| `docs/HOW-IT-LEARNS.md` | the scores, the profile, the picks, the streak, and every tuning knob |
+| `docs/CODE-MAP.md` | every folder and key file in one line, and "to change X, edit Y" |
+| `docs/DESIGN.md` | the schemes, fonts, spacing and contrast rules |
+| `docs/OPERATIONS.md` | secrets, renewing the token, re-running a missed day |
+| `docs/TROUBLESHOOTING.md` | symptom, cause and fix, with "(seen)" on what actually happened |
+| `docs/DECISIONS.md` | why each choice was made, and what would change it |
+| `README.md`, `app/README.md`, `pipeline/README.md` | what Memex is, and each half's commands |
+
+### Guides that check themselves
+
+Guides go stale silently: a file moves and the guide still names the old path. `scripts/check-docs.mjs` runs in CI on every push and fails when:
+
+- a guide links to a file, or to a heading in another guide, that doesn't exist;
+- a guide names a repository path in code that doesn't exist (generated and git-ignored paths are allowed);
+- a guide names an `npm run` script that `app/package.json` lacks, or a `memex` command that `cli.py` lacks;
+- a source file doesn't open with a comment saying what it does, which `CODE-MAP.md` relies on.
+
+Its first runs flagged things that were fine: the route folder `(tabs)/`, the file `read/[id].tsx`, the model name `BAAI/bge-small-en-v1.5`, and old website paths in a research note. Each was fixed in the checker, not by weakening a guide: a path only counts if its first folder exists, parentheses are handled, and the research note's paths are exempt. 📜 Then six deliberate breakages, one of each kind, were all caught.
+
+Writing the guides found real errors too. `HANDOVER.md` named a test that didn't exist; it now names `test_ten_cards_six_fresh_three_back_dated_one_explore_with_the_caps`. And it said the topic lists in the pipeline and the app are checked to agree, which wasn't true yet, so a test now makes it true:
+
+```text title="The checks, run again on the last commit of the day (✅, the three outputs' last lines)" output
+Docs check passed: 14 guides, every link, path and command found; every source file opens with a comment.
+226 passed, 1 warning in 11.41s
+Tests:       13 passed, 13 total
+```
+
+The first line is `node scripts/check-docs.mjs` (14 counts every Markdown file, the READMEs included), the second the pipeline's tests with a local Postgres, and the third the app's Jest tests. `npx tsc --noEmit` was clean too. The one warning is urllib3's, about optional SOCKS support.
+
+## What's still open
+
+- **The EAS cloud build for the Simulator,** which compiles the project in Xcode on Expo's Macs, and a `prebuild` check of the bundle id and entitlements. Both stand in for the Mac until I have one.
+- **A rehearsal of `HANDOVER.md` on a fresh clone,** up to the Mac-only steps, then a `v1.0-handover` tag.
+- **Two weeks of daily use,** then tuning: the bounce and idle cut-offs, the weights, and whether personal picks beat the explore card.
+- **The word counts.** Every card says "4 min" until the first 75 articles get a count ([part 3](/blog/memex-learning-from-reading) has why).
+
+## Reproduce this yourself
+
+1. 📘 Clone [vineetganti/memex](https://github.com/vineetganti/memex), then from `app/`: `npm ci`, copy `.env.example` to `.env`, and fill in your own Supabase project's URL and publishable key.
+2. 📘 `npx expo start`, and open it in Expo Go on a phone signed in to the same Expo account.
+3. 📜 Check the entitlement without a Mac: `npx expo config --type introspect --json`, and look for `aps-environment` under `ios.entitlements`. It should be absent.
+4. 📘 Run the tests: `npm test` and `npx tsc --noEmit` in `app/`, and `node scripts/check-docs.mjs` from the repo root.
+5. 📘 Publish an update with your own EAS project: `npm run publish-update`. It ends with "Checked: the published bundle contains the Supabase URL and key from .env." or exits with an error.
+6. 📘 On a Mac, follow `docs/HANDOVER.md` from step 1.
+
+## Things that can trip you up
+
+| What you see | Why | What to do |
+|---|---|---|
+| "The app has no Supabase settings yet" in Expo Go | a value in `app/.env` is empty, or not saved | check each value is set without printing it |
+| The same message after `eas update` | `--environment` builds from EAS, not your `.env` | pass the values to the build and check the bundle for the exact values |
+| `aps-environment` still in the entitlements | the removal plugin is listed after expo-notifications | list it before; check with introspect |
+| "Personal development teams do not support the Push Notifications capability" | the entitlement reached Xcode | the same plugin; run prebuild again |
+| `Cannot redefine property: window` in Jest | the React Native preset and the jsdom environment both define `window` | build a JSDOM inside the test |
+| Supabase asks for SMTP to edit the code template | its built-in mail can't send custom templates | your own SMTP, or a password for a one-user app |
+| The app still shows an old screen | the newer screens aren't in the bundle yet | check what was built, not only what was committed |
+
+## What I learned
+
+- **Check the bytes that shipped.** The source, the `.env` and the build command all looked right. Only the uploaded bundle told the truth, and only an exact-value comparison could read it.
+- **Test config where you can see it.** `expo config --type introspect` made a native setting testable on Windows, and showed an ordering rule I couldn't find in the docs.
+- **Ethics before features.** Writing Memex view's five rules first made the code simpler: every rule became a fallback or a check.
+- **Make the docs fail.** A guide checked by CI stays true; a guide that isn't drifts the first week.
+
+## What I'd do differently
+
+- Write `publish-update` before the first update, with the bundle check, instead of after the first broken one.
+- Decide sign-in after reading the email provider's limits, not before.
+- Start `check-docs` with the first guide, not the last, so every phase's docs were checked as they were written.
+
+## Summary
+
+The app is Expo with generated native code: five screens, a WebView reader that reports only scroll and touches, and a theme chosen on the phone with contrast checked by a test. A free Apple ID shaped it: a password instead of codes, and a plugin, listed first, that keeps out the push entitlement. The first update shipped without its settings because `--environment` ignores the local `.env`, and only exact values in the bundle showed it. Memex view lays articles out in the app's colours under five rules agreed before building it. The repo now has eight guides and three READMEs, and a check that keeps them true, ready for the Mac.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+|---|---|---|
+| Continuous Native Generation | `ios/` generated from `app.config.ts` by prebuild | no native folder in git |
+| Config plugin | code that edits the generated native project | removing `aps-environment` |
+| `expo config --type introspect` | the config after every plugin has run | testing the entitlement on Windows |
+| EAS Update | new JavaScript to the phone without a new build | `npm run publish-update` |
+| Runtime version | which builds an update is meant for | `exposdk:58.0.0`, then `appVersion` |
+| Channel request header | tells a local build which updates to follow | `expo-channel-name` in `Expo.plist` |
+| Column grants | Postgres privileges down to single columns | `runs` and `saves` for the app |
+| Readability | extracts an article's text from a page | Memex view |
+| Docs check | CI fails when a guide names something that doesn't exist | `scripts/check-docs.mjs` |
+
+### Test yourself
+
+<details>
+<summary>A search of the broken bundle found the `EXPO_PUBLIC_SUPABASE` names. Why didn't that mean the settings were there?</summary>
+
+📘 Expo's bundler inlines each `process.env.EXPO_PUBLIC_…` reference as its value when the value is set at build time. In the broken bundle the values weren't set, so the names stayed and read as empty on the phone. A working bundle contains the exact URL and key, which is what the check compares.
+
+</details>
+
+<details>
+<summary>Why does the removal plugin come before expo-notifications in the plugin list?</summary>
+
+Because, as introspect showed, the entitlement mods ran in the reverse of the listed order. Listed first, the removal runs last, after expo-notifications has added the entitlement.
+
+</details>
+
+<details>
+<summary>Why a WebView rather than Safari View Controller, when Safari View Controller gives a better browser?</summary>
+
+Safari View Controller doesn't let the app see the scroll position or time, and those are the only signals Memex learns from. In a WebView, a small injected script can report them.
+
+</details>
+
+<details>
+<summary>What does Memex view do on a page with a paywall?</summary>
+
+Nothing different from the publisher: Readability only sees what the page shows, and if that's under 800 characters of article text, the original page stays, with a note. It never fetches the article another way.
+
+</details>
+
+<details>
+<summary>What kinds of mistakes does `check-docs.mjs` catch, and what can't it catch?</summary>
+
+It catches broken links and anchors, paths and commands that don't exist, and source files without an opening comment. It can't tell whether a correct path is described correctly. The wrong test name was caught; a guide saying something untrue about how a file works would not be.
+
+</details>
+
+## Sources
+
+- **The project:** [vineetganti/memex](https://github.com/vineetganti/memex): `docs/HANDOVER.md`, `docs/DECISIONS.md`, `docs/TROUBLESHOOTING.md`, `app/app.config.ts`, `app/scripts/publish.mjs` and `scripts/check-docs.mjs`, as of commit `ca43e5d`.
+- **Expo:** [EAS Update with EAS CLI](https://docs.expo.dev/eas-update/eas-cli/), [using EAS Update with a locally built app](https://docs.expo.dev/eas-update/build-locally/), [runtime versions](https://docs.expo.dev/eas-update/runtime-versions/), [QR codes and Expo Go](https://docs.expo.dev/more/qr-codes/), [iOS Simulator builds](https://docs.expo.dev/build-reference/simulators/)
+- **Readability:** [mozilla/readability](https://github.com/mozilla/readability), Apache-2.0
+- **Accessibility:** [WCAG 2.2, Understanding contrast (minimum)](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)

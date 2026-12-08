@@ -19,6 +19,7 @@ const SERIES = [
   // App Development posts outside a series: images go straight under the section.
   { specs: "scripts/build-log/diagrams/app-development", images: "public/images/app-development" },
   { specs: "scripts/build-log/diagrams/building-ultxt", images: "public/images/app-development/building-ultxt" },
+  { specs: "scripts/build-log/diagrams/building-memex", images: "public/images/app-development/building-memex" },
 ];
 const wanted = process.argv.slice(2);
 // Files starting with "_" are shared helpers, not posts.

@@ -1,0 +1,319 @@
+---
+title: "Memex, part 2: a shared pool, free checks before Claude, and four runs to the first green one"
+description: "Part 2 of Building Memex. The pool moved to Postgres with pgvector on Supabase, reached through the Session pooler because GitHub's runners have no IPv6. A local embedding model stops off-topic headlines and near-duplicates before any fetch or Claude call, measured on 890 labelled headlines. The daily job grades at most 60 articles, and its first three runs failed: an invalid token hidden at the end of a cut-off error, then a database secret holding a whole .env line and a token with a line break."
+date: "2026-12-08"
+section: "app-development"
+series: "building-memex"
+seriesOrder: 2
+tags: ["Memex", "Supabase", "Postgres", "GitHub Actions", "Embeddings"]
+---
+
+[Part 1](/blog/memex-from-feed-to-app) chose the model that grades articles. This part builds what it grades: a pool of articles in my domains, filled every morning by a job on GitHub Actions, with the expensive step rationed to 60 Claude calls a day. Most of the work went into making sure those 60 calls are spent on articles worth grading, and into the four runs it took to get the job green on GitHub.
+
+<Callout type="note" title="TL;DR">
+
+- **The pool:** Postgres 17 with pgvector on Supabase's free plan. 📜 The old pipeline's data came over once: 382 articles, 94 ratings and 445 seen URLs. Only titles, summaries, grades and vectors are stored, never article text.
+- **The connection:** Supabase's direct connection is IPv6 and GitHub's runners are not, so the job uses the Session pooler on port 5432.
+- **Free checks first:** a small local embedding model (bge-small, on the CPU) drops headlines outside my domains and near-duplicates of what the pool has. 📜 On 890 labelled headlines the domain gate scored AUC 0.83; at the chosen threshold it keeps 97% of in-domain headlines and stops 29% of the rest.
+- **Sources:** about 125 seed sources, four hubs (Hacker News, Lobsters, Hugging Face papers and arXiv), two adapters (NITI and EDGAR), older posts from every feed, and feeds discovered from pages I read. Sites that refuse (RBI's 418, MIT News' and TSMC's 403) are parked, never worked around.
+- **The job:** at most 60 Claude calls a day, 45 for fresh articles and 15 for older ones, shared in turns between the feeds so 54 engineering blogs can't crowd out a few markets sources.
+- **Four runs:** ✅ the PC run admitted 37 in 386 s. On GitHub, run 2 failed every call with a 401 the log had cut off, run 3 couldn't connect because a secret held a whole `.env` line, and run 4 admitted 38 in 470 s.
+
+</Callout>
+
+<Callout type="info" title="Building Memex">
+
+1. [From feed to app](/blog/memex-from-feed-to-app): the plan, the public repo, the author-name fix, and choosing the grading model.
+2. **The pool and the daily job** (this post): Postgres on Supabase, free checks before Claude, sources that look after themselves, and four runs to the first green one.
+3. [Learning from reading](/blog/memex-learning-from-reading): from time and scroll to a score, a taste profile rebuilt every morning, the 10 picks, the streak, and measuring how much a save should count.
+4. [The iPhone app and the handover](/blog/memex-iphone-app-and-handover): Expo, sign-in, the push entitlement, an update without its settings, Memex view, and guides that check themselves.
+
+</Callout>
+
+<Callout type="note" title="How to read the labels">
+
+- **✅ re-run:** checked again on 8 December 2026 for this post. The runs table and the pool counts below were queried again, read-only.
+- **📜 from the log:** what the session recorded at the time.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The database's host and project id, the secrets' values and paths on my PC are left out.
+
+</Callout>
+
+## The goal: spend Claude only where it counts
+
+A Claude call is the scarce resource. The job shares my subscription with everything else I use it for, so it gets 60 calls a day. There are about three times as many new candidates each morning as that, so the design question was the same at every step: what can be decided *before* the call, for free?
+
+![One morning run, cheapest step first. Collect: about 125 seed sources, four hubs (Hacker News, Lobsters, Hugging Face papers, arXiv), two adapters (NITI PDFs and EDGAR filings), older posts from every feed and discovered feeds. Free checks on a local embedding model: the domain gate drops headlines closer to an outside subject than to any topic, and the near-duplicate check drops titles 0.92 alike to one in the pool; both cost no fetch and no Claude call. Fetch: robots.txt respected, paywalls skipped, a 403 or 429 means skip, never retry harder. Grade: one claude -p call per article on Haiku, at most 60 a day, 45 fresh and 15 back-dated (10 of those for the old pipeline's ungraded articles), shared in turns between the feeds. Store: admitted or rejected, with the reason, so nothing is graded twice. The first green run on GitHub Actions made 60 calls and admitted 38 articles in 470 seconds.](/images/app-development/building-memex/memex-pool-and-daily-job/daily-run.svg)
+
+Each step is cheaper than the one after it, and whatever a step stops never reaches the steps to its right. Reading a feed costs one request for many headlines. The free checks run on the CPU. Fetching costs one page. Grading costs one Claude call. And every outcome is stored with its reason, so nothing is ever graded twice.
+
+<Callout type="analogy" title="A funnel with the cheap sieves on top">
+
+Think of sorting a sack of mail when opening each letter costs money. First you bin anything addressed to someone else (the domain gate) and any second copy of a letter you already have (near-duplicates), just by reading the envelopes. Only then do you open what's left, and you write on each opened letter why you kept or binned it, so you never pay to open it twice.
+
+</Callout>
+
+## Setup: Postgres on Supabase
+
+The old pipeline kept everything in a SQLite file on my PC. The job now runs on GitHub's machines and the app runs on my phone, so both need a database they can reach. Supabase gives Postgres, Auth and row-level security on a free plan, and the [pgvector](https://github.com/pgvector/pgvector) extension stores each article's embedding next to its row.
+
+The store kept the same methods as the SQLite one (`db/pg_store.py` beside `db/store.py`), so the unit tests still run on SQLite with no database, and the Postgres tests run against a throwaway local Postgres in Docker when one is set. The migrations live in `supabase/migrations/` and `memex migrate` applies each file once. Then the old data came over:
+
+```text title="memex migrate, then memex import (📜, 7 December)" output
+Applied to <the Session pooler host>: 20261208120000_pool.sql
+== import
+articles           382 in the old database,   382 added,     0 already there
+legacy_ratings      94 in the old database,    94 added,     0 already there
+seen_urls          445 in the old database,   445 added,     0 already there
+page_state         116 in the old database,   116 added,     0 already there
+http_validators      9 in the old database,     9 added,     0 already there
+```
+
+Running both again added nothing, which is the point of "each file once" and "0 already there": the job can run them on every start without harm.
+
+### Which connection string
+
+Supabase's dashboard offers three connection strings: direct, the Session pooler and the Transaction pooler. The direct connection is IPv6 only, and GitHub's hosted runners don't support IPv6, so the job uses the **Session pooler** (port 5432, user `postgres.<project-ref>`), which accepts IPv4 ([connecting to Postgres](https://supabase.com/docs/guides/database/connecting-to-postgres), [IPv4 and IPv6 compatibility](https://supabase.com/docs/guides/troubleshooting/supabase--your-network-ipv4-and-ipv6-compatibility-cHe3BP)). The store also turns off server-side prepared statements, so it would survive a move to the Transaction pooler, which can't keep them.
+
+### Locked by default
+
+Every pool table has row-level security on and no policies, and the app's roles were given no access to them, so the app's keys can't read or write the pool. Before going further, a probe switched to Supabase's two client roles inside a rolled-back transaction and tried to read and insert (📜):
+
+```text title="The probe, as anon and authenticated (📜, shortened)" output
+anon          articles         no access (permission denied for table articles)
+anon          legacy_ratings   no access (permission denied for table legacy_ratings)
+anon          seen_urls        no access (permission denied for table seen_urls)
+authenticated articles         no access (permission denied for table articles)
+authenticated legacy_ratings   no access (permission denied for table legacy_ratings)
+authenticated seen_urls        no access (permission denied for table seen_urls)
+```
+
+That was the right answer for the pool on day one. It became the wrong answer for the app's tables in [part 4](/blog/memex-iphone-app-and-handover), where the app needed exactly those grants.
+
+## Build: the free checks
+
+Both checks run on [fastembed](https://github.com/qdrant/fastembed) with [`BAAI/bge-small-en-v1.5`](https://huggingface.co/BAAI/bge-small-en-v1.5), a small embedding model that runs on the CPU. 📜 It downloads about 70 MB once, into a git-ignored folder; the tests use a stand-in and never download it.
+
+### The domain gate
+
+Each of my domains (AI and LLMs, software and systems, startups and product, markets, policy, science, aerospace and defence, self-development) has topics, and each topic has a description and a few example headlines in `taxonomy.py`. There's also a list of subjects *outside* the domains. A headline's score is its similarity to the closest topic minus its similarity to the closest outside subject. Below the margin, it's dropped before any fetch.
+
+To set the margin, the eval `evals/domain_gate.py` collected 890 headlines (417 from Hacker News, 261 from seed feeds, 187 from arXiv, 25 from Lobsters) and had Haiku label each one's topic from the same title and snippet the gate sees. The first labelling pass asked for the domain alone and called only 48 of 890 `none`, putting an earthquake report and the extinction of Steller's sea cow under *science*. The second pass required one of the listed topics: 730 in a domain, 160 `none`. 📜 30 Haiku calls for both passes.
+
+| Score | AUC | Keeping 95% of in-domain stops | Keeping 97% stops | Keeping 99% stops |
+|---|---|---|---|---|
+| Closest topic minus closest outside subject | 0.83 | 45% of `none` | 29% | 17% |
+| Closest topic alone | 0.77 | 31% | 25% | 16% |
+
+**Decision: a margin of 0,** which keeps 97% of what the labels put in a domain. On Hacker News that means about one off-domain story in three never costs a fetch or a Claude call, for about one in-domain story in 25. The in-domain stories it stops are mostly opinion pieces and AI applied to other fields. The labels are noisy (they call some condensed-matter arXiv papers `none`), so the figures are approximate.
+
+### Near-duplicates
+
+The same story often arrives from two outlets. Titles at a similarity of 0.92 or more to one already in the pool are dropped. The eval listed the most alike titles in the sample (📜):
+
+- Real duplicates scored 0.93 to 1.00: "Tesla, SpaceX Call Off Merger Talks" and "Tesla and SpaceX end talks over merger" (0.93).
+- The closest two *different* articles scored 0.925: two post-quantum cryptography pieces in the same week.
+- One false match above that: "Ask HN: Who is hiring?" and "Who wants to be hired?" for the same month (0.965).
+
+A number rule sits on top: two titles carrying different numbers aren't duplicates, which separated "Cohere Transcribe 2" from "MAI Transcribe 2.5". Its first form required *equal* numbers whenever either title had one, and it split two real duplicates: "1st images" and "First Images", and "4D" and "four-dimensional". It now applies only when both titles carry numbers.
+
+## Build: sources that look after themselves
+
+The plan said no source lists to maintain. The pool fills from five places:
+
+| Where | What | How many |
+|---|---|---|
+| Seed sources | the old pipeline's usable feeds, plus markets, policy and science feeds probed on the first day | ✅ 123 active today |
+| Hubs | Hacker News (last 48 h, 100+ points), Lobsters (the hottest stories), Hugging Face daily papers (10+ upvotes), arXiv (the newest in my science categories, graded on the abstract) | 4 |
+| Adapters | NITI Aayog's PDFs and SEC EDGAR filings, which have no usable feed | 2 |
+| Archives | older posts from every feed, and evergreen Hacker News stories (300+ points), one search per topic for three topics a day | up to 3 back-dated a day |
+| Discovery | a page I read links its own feed with `<link rel="alternate">`; the site joins on probation | 📜 one found on the first run |
+
+The fetch rules came from the old pipeline: respect `robots.txt`, skip paywalls, drop pages under 800 characters, https only. A 403 or 429 means skip; a source that refuses requests is parked, never worked around. Three sources were parked on the first day (📜):
+
+- **RBI** answered `418` on three of its four feeds, from its firewall.
+- **MIT News** and **TSMC** answered `403 Forbidden`.
+- **ESA's** space science feed answered `404`, which usually means it moved; ESA's news now comes through another feed.
+
+EDGAR is a special case. The SEC asks automated clients to declare a contact in the `User-Agent`, and the adapter refuses to run without one, so it fails on purpose until I decide what contact to give it.
+
+## Build: the daily job
+
+`memex daily` runs every source, grades within the budget, then learns from yesterday's reading and picks each reader's 10 cards ([part 3](/blog/memex-learning-from-reading)). The budget, from `pipeline/README.md` (📘):
+
+| Step | Claude calls |
+|---|---|
+| The old pipeline's never-graded articles, rated ones first | up to 10 of the back-dated 15, until none are left |
+| Fresh articles from every feed and discovered source | up to 45 |
+| Back-dated picks from the archives | what's left of the 15 |
+| Discovery, the weekly source review, learning and picking | none |
+
+The fresh calls are shared **in turns**: each feed (engineering, markets, science and the rest) gets one call per round, and within a feed the sources take turns. Without that, the 54 engineering blogs would take every call, because they publish most. What the budget doesn't reach isn't marked as seen, so it competes again tomorrow while it's still within the 3-day window.
+
+`--dry-run` reads every feed and prints the counts and the calls it *would* make, without calling Claude or writing anything. The workflow, `daily.yml`, runs at 23:30 UTC (05:00 IST) or by hand, and never on pull requests, since it holds the token.
+
+### Getting the token
+
+`claude setup-token` creates the token and prints it once ([authentication](https://code.claude.com/docs/en/authentication)). Claude Code isn't on my `PATH`; it lives inside the VS Code extension's folder, whose name has a version in it. The first one-line command found it with `ls -d … | sort -V | tail -1`, and failed (📜, the folder shortened):
+
+```text title="The first try at running setup-token (📜)" output
+bash: …/resources/native-binary/claude.exe*: No such file or directory
+```
+
+The trailing `*` is the clue. My `ls` marks executables with a `*` (the `-F` style), and that mark became part of the path. The fix let bash expand the pattern itself, into an array, and took the last match:
+
+```bash title="The command that worked (the folder shortened)"
+c=(…/anthropic.claude-code-*/resources/native-binary/claude.exe); "${c[-1]}" setup-token
+```
+
+The token went into the repo's `CLAUDE_CODE_OAUTH_TOKEN` secret, the Session pooler string into `DATABASE_URL`, and the renewal date into my calendar, a year out.
+
+## Four runs to the first green one
+
+![The first four runs, from the runs table and the Actions logs. Run 1, on the PC: 60 calls, 37 admitted, 386 seconds, only EDGAR failed, as expected without a contact address. Run 2, the first on GitHub Actions: 59 grading calls all failed and nothing was admitted; the log showed only the start of claude -p's JSON, and the reason at its end was 401 OAuth access token is invalid. The fix made errors carry Claude Code's own message and stop grading on 401, 403 or 429. Run 3 stopped in psycopg with invalid connection option DATABASE_URL, because the secret held the whole .env line, and the token had a line break: GitHub masks each line of a secret separately, so the env listing showed the masked token followed by an extra line. The fix trims and checks both secrets before use. Run 4 was green: 60 calls, 38 admitted, 470 seconds.](/images/app-development/building-memex/memex-pool-and-daily-job/first-runs.svg)
+
+Every run writes one row to the `runs` table. I queried it again for this post:
+
+```text title="The runs table on 8 December (✅, read-only)" output
+started (UTC)  ok     calls fresh/legacy/backdated  admitted  model errors  seconds  failed sources
+06:12          True   45 / 10 / 5                   37        0             386      edgar
+07:17          False  45 / 10 / 4                   0         59            531      bs-markets, edgar, flightglobal, rtx
+09:15          True   45 / 10 / 5                   38        0             470      arxiv, bs-markets, edgar, flightglobal, nature-astronomy, rtx
+```
+
+There are three rows for four runs, because run 3 failed before it could connect to write one.
+
+### Run 1, on the PC: green
+
+60 calls, 37 admitted, 386 seconds, and one new site discovered from a page's feed link. Only EDGAR failed, as designed.
+
+### Run 2, the first on GitHub: every call failed
+
+59 grading calls, 59 model errors, nothing admitted. The log said "Claude: signed in with oauth_token", and then for each call an error showing only the start of `claude -p`'s JSON output, cut off before the reason.
+
+To see the end, Claude Code gave the real `claude` program a fake token on my PC. Its output started exactly like the log's, and the end read (📜):
+
+```text title="The end of claude -p's output with a bad token (📜, shortened)" output
+"is_error":true, "api_error_status":401, "result":"Failed to authenticate. API Error: 401 OAuth access token is invalid."
+```
+
+Two lessons in one. The "signed in" line only proved the secret was *set*, not that it worked; `claude auth status` doesn't call the API. And an error message that's cut off at a fixed length will cut off the part that matters, because JSON puts the result at the end. The fix (commit `643b7b1`): errors carry Claude Code's own message and status, and a 401, 403 or 429 stops grading at the first call instead of spending the day's budget on the same failure. The run then fails with a sentence, not a traceback.
+
+### Run 3: the secrets themselves
+
+I regenerated the token and updated the secrets. The next run stopped before grading:
+
+```text title="Run 3 in the Actions log (📜, shortened)" output
+psycopg.ProgrammingError: invalid connection option "DATABASE_URL"
+```
+
+psycopg read the secret as a list of `key=value` options, and the first key was `DATABASE_URL`: the whole `.env` line, `DATABASE_URL=postgresql://…`, had been pasted instead of only the URL.
+
+The same log showed the second problem without revealing anything. In the step's environment listing, the token appeared as `***` followed by an extra blank line. GitHub masks each line of a secret separately, so an extra masked line means the value has a line break in it, most likely from a wrapped terminal line when copying. That was probably run 2's 401 as well.
+
+The fix (commit `9af6f19`) checks both secrets before use. `DATABASE_URL` is trimmed and checked before connecting, with a message that never repeats the value. Whitespace is removed from the token, since a real one never contains any, and a token that doesn't start with `sk-ant-oat` stops the run with a clear message.
+
+### Run 4: green
+
+60 calls, 38 admitted, 470 seconds, 0 model errors. Six sources failed. EDGAR fails everywhere by design; the other five (`arxiv`, `bs-markets`, `flightglobal`, `nature-astronomy` and `rtx`) had read fine from my PC that morning. Three of them also failed in run 2. A source that fails only from GitHub's machines often blocks data-centre addresses, so the plan is to park the ones that keep failing there, not to work around them.
+
+```text title="The pool on 8 December (✅, read-only)" output
+articles: admitted 75, pending 361, rejected 46
+sources:  active 123, blocked 3, probation 1
+```
+
+## Reproduce this yourself
+
+1. 📘 Create a Supabase project and copy the **Session pooler** string from **Connect** (port 5432, user `postgres.<project-ref>`). Put it in `pipeline/.env` as `DATABASE_URL`.
+2. 📘 From `pipeline/`, apply the migrations: `memex migrate`. Run it twice; the second run should apply nothing.
+3. 📘 `memex daily --dry-run` reads every feed and prints the counts and planned calls without calling Claude or writing anything.
+4. 📘 Run the domain-gate eval (`evals/domain_gate.py collect`, `label`, `report --show`, `pairs`); its README has the steps. `label` makes about 15 Haiku calls.
+5. 📘 For GitHub Actions, add two repository secrets: `DATABASE_URL` (only the URL) and `CLAUDE_CODE_OAUTH_TOKEN` (one unbroken line). Run **Daily** by hand with "Dry run" ticked first.
+
+## Things that can trip you up
+
+| What you see | Why | What to do |
+|---|---|---|
+| The job can't reach Supabase from Actions | the direct connection is IPv6, the runners aren't | use the Session pooler string |
+| Every grading call fails, and the log shows only the start of some JSON | the reason is at the end, and the error was cut off | log Claude Code's `result` and status, not the raw output |
+| "signed in with oauth_token", then 401s | the status check doesn't validate the token | treat the first call as the real check; stop on 401 |
+| `invalid connection option "DATABASE_URL"` | the secret holds the whole `.env` line | paste only the `postgresql://…` part |
+| A masked secret followed by an extra line in the log | the value has a line break; each line is masked separately | paste it as one line; strip whitespace in the job |
+| `claude.exe*: No such file or directory` | `ls -F` marks executables with `*` | let bash expand the pattern into an array |
+| A source that works on your PC fails on Actions | sites block data-centre addresses | park it; don't work around it |
+
+## What I learned
+
+- **Order the checks by cost.** The cheapest decision that can stop an item goes first. Most of the budget's value came from what never reached Claude.
+- **Measure a threshold, don't pick it.** The margin of 0 and the 0.92 for duplicates were both read off labelled data, and the labelling itself needed a second pass to be useful.
+- **A status check is not a health check.** "Signed in" meant a secret existed. Only a real call says whether it works.
+- **Truncate errors from the end you don't need.** JSON tools put the result last.
+- **Logs can tell you about a secret without showing it.** An extra masked line was enough to diagnose a line break.
+
+## What I'd do differently
+
+- Validate secrets in the first step of the workflow, before anything else runs, from the very first version.
+- Run the job on Actions with `--dry-run` and one real call before the first full run, to test the token with a cost of one.
+- Probe every source from a GitHub runner on day one, not only from my PC.
+
+## Summary
+
+The pool lives in Postgres on Supabase, reached through the Session pooler, locked to the app's keys by default. Two free checks on a local embedding model stop about a third of off-domain Hacker News stories and most duplicates before anything is fetched. Sources come from seeds, hubs, adapters, archives and discovery, and sites that refuse are parked. The job's first three runs failed on its secrets, not its code, and each failure became a check: errors that keep their reason, grading that stops on the first 401, and secrets checked before use. [Part 3](/blog/memex-learning-from-reading) is what the job does after grading: learning from my reading.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+|---|---|---|
+| pgvector | vectors stored and compared in Postgres | each article's embedding |
+| Session pooler | Supabase's IPv4 entry point on port 5432 | `DATABASE_URL` for Actions |
+| Row-level security | Postgres decides row by row who may read or write | pool tables locked to the app |
+| Embedding model | turns text into a vector where similar means close | bge-small, on the CPU |
+| Domain gate | closest topic minus closest outside subject | AUC 0.83, margin 0 |
+| Near-duplicate | two titles 0.92 alike or more | the same story from two outlets |
+| Round-robin budget | each feed takes one call per round | 45 fresh calls shared fairly |
+| Secret masking | GitHub replaces each line of a secret with `***` | the token's extra line |
+
+### Test yourself
+
+<details>
+<summary>Why does the domain gate use "closest topic minus closest outside subject" rather than "closest topic" alone?</summary>
+
+Because closeness alone can't tell a headline that's mildly like everything from one that's clearly about something else. Subtracting the closest outside subject asks "is this more like my topics than like the things I've ruled out?" On the 890 headlines that raised the AUC from 0.77 to 0.83, and at 97% in-domain kept it stopped 29% of off-domain headlines instead of 25%.
+
+</details>
+
+<details>
+<summary>Run 2's log said Claude was signed in, and every call still failed. Why weren't both true?</summary>
+
+The sign-in line came from `claude auth status`, which reports the method from the environment (a token is set) without calling the API. The token itself was damaged, so every real call got a 401.
+
+</details>
+
+<details>
+<summary>How could the log reveal a line break in a secret without showing any of it?</summary>
+
+GitHub masks each line of a secret separately. A token with a line break shows as `***` on one line and another masked line after it, so the listing had an extra line where there should have been none.
+
+</details>
+
+<details>
+<summary>The budget is 60 calls and there are about three times as many candidates. What happens to the ones that don't get a call?</summary>
+
+They aren't marked as seen, so they compete again the next morning while they're within the 3-day window. Within each round every feed gets one call, so the high-volume engineering feeds can't take them all.
+
+</details>
+
+<details>
+<summary>Why is every outcome stored, including rejections?</summary>
+
+So nothing is ever fetched or graded twice. A rejected article costs one call once; without the record it would cost one call every time it reappeared in a feed.
+
+</details>
+
+## Sources
+
+- **The project:** [vineetganti/memex](https://github.com/vineetganti/memex): `pipeline/README.md`, `pipeline/evals/README.md` (the domain gate) and `docs/OPERATIONS.md`, as of commit `ca43e5d`; commits `643b7b1` and `9af6f19` for the two fixes.
+- **Supabase:** [connecting to Postgres](https://supabase.com/docs/guides/database/connecting-to-postgres), [IPv4 and IPv6 compatibility](https://supabase.com/docs/guides/troubleshooting/supabase--your-network-ipv4-and-ipv6-compatibility-cHe3BP)
+- **Claude Code:** [authentication and `claude setup-token`](https://code.claude.com/docs/en/authentication), [headless mode](https://code.claude.com/docs/en/headless)
+- **Embeddings:** [fastembed](https://github.com/qdrant/fastembed), [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5), [pgvector](https://github.com/pgvector/pgvector)

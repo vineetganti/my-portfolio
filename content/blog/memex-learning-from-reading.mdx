@@ -1,0 +1,303 @@
+---
+title: "Memex, part 3: learning from 10 cards a day, a streak that can't be gamed, and a test pool that hid the effect"
+description: "Part 3 of Building Memex. Each card's reading becomes one score, from c = min(time share, depth). Every morning the taste profile is rebuilt from scratch from those scores, and it picks 6 fresh, 3 back-dated and 1 explore card. Seeded from my old ratings, it ranked unseen ones at AUC 0.795. The streak uses fixed bars and the reader's own pace. When saved articles were added as a long memory, the first tests failed, and the reason was the test pool: with 6 topics, every topic already had its card."
+date: "2026-12-08"
+section: "app-development"
+series: "building-memex"
+seriesOrder: 3
+tags: ["Memex", "Recommendation", "Python", "Postgres", "Testing"]
+---
+
+[Part 2](/blog/memex-pool-and-daily-job) filled the pool. This part is the other half of the morning job: turning yesterday's reading into tomorrow's 10 cards. The constraint from the plan makes it unusual. The app shows only 10 cards a day, and learns only from what I do with those 10. There's no rating button, no thumbs up, and no pool-wide click data. About ten signals a day have to be enough.
+
+<Callout type="note" title="TL;DR">
+
+- **One score per card:** completion `c = min(time share, depth)`, so a phone left open (time without depth) or a flick to the bottom (depth without time) doesn't count. The score runs from −0.5 for closing within 10 s to +1.0 for reading to the end.
+- **The profile is rebuilt every morning,** from every signal since `taste_reset_at`: up to 5 interest points, a focus point from the last 3 days, an avoid point, up to 3 saved points, and Beta counters per topic, domain, source, category, length and age. Reset and Restore only move that timestamp.
+- **Day one:** seeded from my 94 old ratings, the profile ranked held-out ratings at 📜 AUC 0.795, above the plan's bar of 0.70.
+- **The picks:** 6 fresh, 3 back-dated and 1 explore, with variety caps, no repeats ever, no padding, and a "Why this?" reason on each.
+- **The streak:** fixed bars (every card a fair look, the day's attention at least 0.6) and the reader's own pace, with the database refusing impossible readings.
+- **Saved articles as a long memory:** 📜 the first tests failed (`assert 1 == 3`). On the 6-topic test pool, the weight barely moved anything, because each topic already had about one card. On a 24-topic pool the effect was clear, and 0.15 was chosen.
+
+</Callout>
+
+<Callout type="info" title="Building Memex">
+
+1. [From feed to app](/blog/memex-from-feed-to-app): the plan, the public repo, the author-name fix, and choosing the grading model.
+2. [The pool and the daily job](/blog/memex-pool-and-daily-job): Postgres on Supabase, free checks before Claude, sources that look after themselves, and four runs to the first green one.
+3. **Learning from reading** (this post): from time and scroll to a score, a taste profile rebuilt every morning, the 10 picks, the streak, and measuring how much a save should count.
+4. [The iPhone app and the handover](/blog/memex-iphone-app-and-handover): Expo, sign-in, the push entitlement, an update without its settings, Memex view, and guides that check themselves.
+
+</Callout>
+
+<Callout type="note" title="How to read the labels">
+
+- **✅ re-run:** checked again on 8 December 2026 for this post.
+- **📜 from the log:** what the session recorded at the time.
+- **📘 code or docs:** read in the code (`docs/HOW-IT-LEARNS.md` and `pipeline/src/memex/rank/`), not run.
+
+</Callout>
+
+## The goal: ten signals a day, each one honest
+
+Ten cards a day is very little data. A recommender with thousands of users can afford noise, because noise averages out. Here every card counts, so the question for each one is simple: did I read it, and how much? Ratings were out, because I don't give them consistently. What's left is what the phone can measure without asking: how long I actively read, and how far down I got.
+
+![The learning loop, once a day. The app records reads (active time and furthest depth), impressions, saves and clears. Each morning the job scores every card shown since taste_reset_at: completion c is the smaller of the time share and the depth, and the score runs from minus 0.5 for closing within 10 seconds to 1.0 for reading to the end. From those scores it rebuilds the taste profile from scratch: up to 5 interest points, a focus point from the last 3 days, an avoid point, up to 3 saved points, and Beta counters per topic, domain, source, category, length and age. Then it picks the next 10 cards: 6 fresh, 3 back-dated and 1 explore, each with a reason for Why this. Reset and Restore only move taste_reset_at.](/images/app-development/building-memex/memex-learning-from-reading/loop.svg)
+
+<Callout type="analogy" title="A friend who notices">
+
+A friend who lends you books doesn't ask you to rate them. They notice which ones come back with a cracked spine and which come back looking new, and which ones you mention again a week later. They also lend you one odd book now and then, just to see. That's the loop: reading is the signal, re-reading and keeping are stronger signals, and one card a day is a deliberate experiment.
+
+</Callout>
+
+## Build: from reading to a score
+
+The app records each opening of an article: active time, which pauses after 45 s without a touch or a scroll and while the app is in the background, and the furthest point reached on the first page. From those, `rank/engagement.py` works out (📘):
+
+- **Expected time** `T` = words ÷ 230 a minute, kept between 30 s and 20 min.
+- **Time share** `t` = active time ÷ `T`, at most 1.
+- **Depth** `d` = furthest point ÷ 0.8, at most 1. Reaching 80% of the page counts as the end, so footers and comments don't have to be scrolled through.
+- **Completion** `c = min(t, d)`.
+
+The minimum is what makes it honest. Leaving the phone open on an article gives time without depth, and flicking to the bottom gives depth without time. Either way, `c` stays low. Only reading, with time *and* scroll moving together, raises both.
+
+| What happened to a card | Score |
+|---|---|
+| Opened, but less than 10 s of reading in all | −0.5 |
+| `c` below 0.15 (glanced) | −0.2 |
+| `c` 0.15–0.4 (skimmed) | +0.2 |
+| `c` 0.4–0.75 (read) | +0.6 |
+| `c` 0.75 or more (read to the end) | +1.0 |
+| Opened again on a later day, saved, shared | +0.3 each, the score at most 1.0 |
+| Not opened, but saved from the card | +0.3 |
+| Not opened, but shown above a card you opened | −0.1 |
+| Not opened, then cleared | −0.1 |
+| Not opened, below the last card you opened | no signal: you may never have seen it |
+| A day you didn't open the app | no signal |
+
+The "no signal" rows matter as much as the scores. A card below the last one I opened might never have been on screen, so counting it against its topic would punish the order, not the article. A day I didn't open the app says nothing about any card.
+
+### Why every card says "4 min" today
+
+The screenshots in this series show "4 min" on every card. ✅ All 75 admitted articles have no word count, because they were graded on 8 December, before the column that stores it was added. Without a count, `T` falls back to a 4-minute read, and so does the card's label. Articles graded from the next run on get a real count. A one-off backfill that fetches those 75 pages and counts their words, with no Claude calls, would fix the rest.
+
+## Build: a profile rebuilt from scratch
+
+`rank/taste.py` turns the scores into five kinds of pieces (📘):
+
+| Piece | What it captures | Fades with |
+|---|---|---|
+| Up to 5 **interest points**: weighted k-means of the vectors of articles read well | what I like over weeks | 30-day half-life |
+| A **focus point**: the good reads of the last 3 days | what I'm into right now | gone after 3 days |
+| An **avoid point**: bounces, glances, cards passed over or cleared | what I skip | 30-day half-life |
+| **Counters**, Beta(α, β), per topic, domain, source, category, length band and age | the *kind* of article I finish | 30-day half-life |
+| Up to 3 **saved points**: weighted k-means of what's still in Saved | what I chose to keep | 180-day half-life, while it stays saved |
+
+A signal weighs its score times 0.5 to the power of its age over the half-life. A good read adds to α of each of its counters and to the interest points; a poor one adds to β and to the avoid point. Counters start at Beta(1, 1), so a topic I've never met is an open question, not a dislike.
+
+The important design choice is that **the profile is never updated, only rebuilt.** Every morning the job works it out again from every signal since `readers.taste_reset_at`. That makes Reset trivial: it saves a snapshot and moves the timestamp. Restore moves it back. Nothing is subtracted, so nothing can be counted twice or drift.
+
+### Day one, and the first check
+
+With no reading yet, the profile starts from my 94 old ratings (top +1, good +0.5, skip −0.5), fading with a 7-day half-life so that within about two weeks it comes from reading alone. Before trusting that, `evals/taste_check.py` built profiles from four fifths of the ratings and scored the fifth it hadn't seen, shuffled 20 times (📜):
+
+| Terms | Mean AUC | Lowest | Highest |
+|---|---|---|---|
+| Vectors: interest points minus the avoid point | 0.654 | 0.610 | 0.705 |
+| Counters: topic, category, length, source | 0.762 | 0.738 | 0.788 |
+| Both, with the ranker's weights | **0.795** | 0.767 | 0.824 |
+
+It passed the plan's bar of 0.70. The evals README is careful about why: the ratings were made on lists where the source was visible, so part of what the source counter learns here is which feeds I already trusted.
+
+## Build: picking the 10
+
+`rank/feed.py` picks from admitted articles I've never been shown:
+
+| Slot | Cards | Which articles |
+|---|---|---|
+| Fresh | 6 | published in the last 7 days, quality 3 or more (4 once at least 30 fresh articles reach 4) |
+| Back-dated | 3 | older than 14 days, quality 4 or more, and fitting about as well as today's fresh picks; otherwise the slot goes to a fresh pick |
+| Explore | 1 | quality 4 or more, from the topic I've seen least, placed from the 4th position down |
+
+The score of a fresh or back-dated pick:
+
+```text title="rank/feed.py, the weights (📘)"
+  0.30 interest + 0.20 focus − 0.20 avoid       closeness to the profile's points, as a percentile
++ 0.10 topic + 0.05 category + 0.05 length + 0.05 source       a random draw from each counter
++ 0.05 quality  (+ 0.05 freshness + 0.15 saved, fresh slots only)
+```
+
+A *draw* is a random sample from a counter's Beta distribution (Thompson sampling), so a little-known topic sometimes wins and gets tested. The draws are seeded by the reader and the date, so a run repeated on the same day picks the same cards. Then:
+
+- **Variety:** each pick is marked down by 0.15 times its closeness to the cards already chosen, with at most 2 cards from one source and 3 on one topic.
+- **No repeats:** an article is never shown twice. The database refuses it: reader and article together are the primary key of `feed_items`.
+- **No padding:** a thin pool means fewer than 10 cards, not weak ones.
+- **"Why this?":** each card keeps a reason: a liked read it's close to, a counter that trusts its kind ("You finish long reads"), or its quality. The explore card says "Something different".
+
+The explore card is the control. If the personal picks aren't read more deeply than it is, the profile isn't helping. That comparison is what the two weeks of daily use are for.
+
+The first day's cards were picked by hand, by running the picking step once with no reading yet (📜):
+
+```text title="The first pick (📜)" output
+cards for 2026-12-08: 10 ({'fresh': 6, 'backdated': 3, 'explore': 1}) from a pool of 75
+```
+
+![Settings in the app, in the Slate and Teal theme, dark. Look: Slate and Teal, following the phone, with a Change the theme button. Daily reminder: a notification when the day's cards are ready, they arrive at about 05:30, with times from 06:30 to 21:00 or Off, and 08:30 selected. What Memex learned: You read engineering at scale, infrastructure, AI agents well. Sources you trust: Anthropic, Paytm Engineering, Databricks Blog. New picks also lean toward the 2 articles you keep in Saved. Below it a Reset what Memex learned button in the risk colour, and the start of The streak section. The blue gear in the top corner is Expo Go's developer button, not part of the app.](/images/app-development/building-memex/memex-learning-from-reading/settings.webp)
+
+## Build: a streak that's fair and hard to game
+
+Partway through building the app, I added a condition to the reading streak:
+
+> the user might not read all 10 articles in the same pace and time as interests varies. This logic has to be weighted to track engagement in a fair statistical manner that is not hackable.
+
+Those pull in different directions. *Fair* suggests adapting to the reader. *Not hackable* suggests rules that don't move. The design in `rank/streak.py` makes only the pace personal and keeps every bar fixed (📘):
+
+1. **Every card had a fair look:** at least 15 s of reading and `c` of at least 0.1. A card that was never opened, or was cleared, has no look, so that day can't count.
+2. **The day had enough attention.** Each card's attention is `q = min(1, c ÷ 0.5)`: reading half of it is full attention. The day's attention is the mean of `q`, weighted by the square root of each card's expected minutes, and it must reach **0.6**. A long piece weighs more than a short one, but one long read can't carry a day of short ones.
+
+In practice, about half the cards read properly and a fair look at the rest passes; a quick look at all ten doesn't, and neither does reading nine and skipping one.
+
+**The reader's own pace.** Time share is measured against my reading speed, not the usual 230 words a minute: the median of my finished reads, pulled toward 230 as if 5 reads at 230 were added, and kept between 150 and 350. A fast reader isn't marked down, and a slow reader gains nothing they haven't read, because `c` still needs depth.
+
+**Why fixed bars.** A bar that follows the reader's history drifts down on lazy weeks, and that's a way to game it. Only the pace adapts, and it's bounded.
+
+**What keeps it honest:**
+
+- The database checks every reading the app sends, in a trigger (`check_read`). It refuses a reading of an article that was never on my cards, one that starts before its card existed or in the future, more active time than has passed since it opened by the server's clock, time or depth that goes down, and any change once it's closed.
+- The job credits a reading no more active time than the wall-clock time it spans, and overlapping readings share that time, so ten articles "read" at once count as one.
+- `reading_days` is written only by the job. The app can read it, but not change it.
+
+There's a limit, and `HOW-IT-LEARNS.md` says it plainly: someone with the account's sign-in and their own client could still send a made-up but self-consistent timeline. For a personal app, that's the line: every shortcut through the app itself is closed.
+
+## Build: saved articles as a long memory
+
+Once the app was on my phone, I asked for one more signal: "keep the memory from the saved articles as a headway for fresh articles on the daily run as one of the guiding factors." Reading fades in a month, but a save is a deliberate choice. So saved articles became up to 3 **saved points** with a 180-day half-life, built each morning from whatever is still in Saved, even after a Reset (Reset forgets reading, not what I kept). They add a `saved` term to fresh picks only, so back-dated picks still compete on fit to my reading.
+
+### The tests failed, and the weight wasn't the problem
+
+The first version used a weight of 0.15 and two tests: a pure one on the picker, and one on Postgres that saved a space article, reset the profile, and expected the next day to give space as many fresh cards as one topic may have, which is 3. Both failed (📜):
+
+```text title="pytest, the first run with saved points (📜, shortened)" output
+>       assert sum(c[3] == topic for c in fresh) == 3  # as many as one topic may have
+E       assert 1 == 3
+FAILED tests/test_feed.py::test_saved_articles_give_fresh_picks_a_head_start_and_are_named
+FAILED tests/test_rank_job.py::test_saved_articles_guide_fresh_picks_and_outlast_a_reset
+2 failed, 49 passed in 4.97s
+```
+
+The tempting fix is to raise the weight until the test passes. Instead, Claude Code measured how many fresh space cards the picker gave at different weights, over 40 random seeds, on the test pool (📜):
+
+```text title="Saved weight on the 6-topic test pool (📜)" output
+w=0.00  saves only: space fresh 1.00/6 | saves+db reader: space 0.95, databases 1.77
+w=0.10  saves only: space fresh 1.00/6 | saves+db reader: space 1.12, databases 1.77
+w=0.15  saves only: space fresh 1.02/6 | saves+db reader: space 1.10, databases 1.85
+w=0.20  saves only: space fresh 1.18/6 | saves+db reader: space 1.23, databases 1.85
+```
+
+Even at weight 0, space got exactly one fresh card. The test pool had 6 topics and 6 fresh slots, and the variety penalty spread the cards one per topic. Every topic already had its card, so no weight could show up. The test was measuring the pool, not the feature.
+
+![Why the first saved-memory tests failed, before and after. Before: a test pool of 6 topics with tight clusters. With or without saves the day already held about one fresh card per topic, so the saved topic got 1.00 of 6 fresh cards at weight 0, 0.10 and 0.15 and 1.18 at 0.20: the measurement could not see the weight. After: a pool of 24 topics with looser clusters, closer to the real pool's spread. The share of days the saved topic got a fresh card rose from 22 percent at weight 0 to 60, 77 and 87 percent at 0.10, 0.15 and 0.20 with saves alone, and from 5 to 13, 25 and 30 percent beside active reading on another topic, where that topic kept about 1.5 to 1.65 cards a day. 0.15 was chosen.](/images/app-development/building-memex/memex-learning-from-reading/saturation.svg)
+
+The real pool has more topics than slots. So the measurement moved to a synthetic pool of 24 topics with looser clusters (📜: a same-topic cosine of 0.13 and a different-topic cosine of −0.04, closer to the real spread). There the weight showed clearly:
+
+| Saved weight | Days the saved topic got a fresh card, saves only | Beside active reading on another topic | Best position of a saved-topic card |
+|---|---|---|---|
+| 0 | 22% | 5% | 9.5 |
+| 0.10 | 60% | 13% | 6.0 |
+| 0.15 | 77% | 25% | 4.8 |
+| 0.20 | 87% | 30% | 3.7 |
+
+The topic being read kept about 1.5 to 1.65 cards a day across all four. **0.15 was chosen**: at 0.10 saves barely registered beside reading, and at 0.20 they started taking cards from what I was reading.
+
+The tests were rewritten to test what the feature promises, not a count the pool can't deliver. The picker test now compares the best position of a fresh space card over 20 seeds, with and without the save, and expects it to move up by more than two places on average.
+
+### A flaky test, found on the way
+
+One CI run failed on a commit that didn't touch the pipeline. 📜 `test_rank_job` failed about 1 time in 8 on the old code. The draws are seeded by the reader's id, and the test made a new random id (`uuid.uuid4()`) on every run, so about one run in eight drew an unlucky set. A fixed reader id made it repeatable.
+
+## Reproduce this yourself
+
+1. 📘 From `pipeline/`, run the ranking tests without any database: `python -m pytest tests/test_feed.py tests/test_learning.py tests/test_streak.py -q`. The Postgres tests (`test_rank_job.py`) need a local Postgres, as `pipeline/README.md` describes.
+2. 📘 Read `docs/HOW-IT-LEARNS.md`. It has every table above and a "Tuning" section with each knob, its file and a safe range.
+3. 📘 The taste check needs the old ratings in the database, so it runs only against my pool: `python -I evals/taste_check.py`. It writes nothing and prints only numbers.
+
+## Things that can trip you up
+
+| What you see | Why | What to do |
+|---|---|---|
+| A feature test fails, and raising the weight is tempting | the test pool may be saturated | measure the effect across weights first; check the pool has more topics than slots |
+| A test fails about one run in eight | random draws seeded by a random id | seed with a fixed id in tests |
+| Every card shows the same reading time | no word count, so the 4-minute fallback | store the count when grading; backfill old rows |
+| The profile seems to remember after a reset | saved points outlast Reset by design | unsave, or Delete my data |
+| A day doesn't count toward the streak | one card was never opened, or cleared | every card needs a fair look |
+
+## What I learned
+
+- **`min` is a good honesty check.** Two weak signals that can each be faked alone become hard to fake together.
+- **Rebuild, don't update.** A profile worked out from scratch each morning makes Reset and Restore a timestamp, and makes double-counting impossible.
+- **Check that a test can fail for the right reason.** The saved-weight test would have failed at any weight, because the pool couldn't show the effect. Measuring first found that; tuning first would have hidden it.
+- **Fixed bars, personal pace.** Fairness came from adapting one bounded quantity, not the thresholds.
+
+## What I'd do differently
+
+- Build the synthetic test pool from the real pool's statistics from the start: number of topics, cluster spread, slot count.
+- Store the word count from the first grading run. The column came one phase late, and every card says "4 min" until a backfill.
+- Write the streak's anti-gaming rules as database tests first. Several came from asking "how would I cheat this?" after the logic existed.
+
+## Summary
+
+Each card becomes one score from time and scroll together. The profile is rebuilt every morning from those scores, seeded on day one by old ratings it ranks at AUC 0.795, and it picks 6 fresh, 3 back-dated and 1 explore card with a reason for each. The streak keeps its bars fixed and adapts only the pace, and the database refuses readings that can't be true. The saved-memory weight was measured, not tuned to a test, after the first test turned out to be measuring a pool where every topic already had its card. [Part 4](/blog/memex-iphone-app-and-handover) builds the app that produces all these signals.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+|---|---|---|
+| Completion `c = min(t, d)` | reading needs time and scroll together | every card's score |
+| Half-life decay | a signal's weight halves every N days | 30 days for reading, 180 for saves, 7 for the seed |
+| Beta counters | α for finishes, β for misses, per kind of article | topic, source, length, age |
+| Thompson sampling | rank by a random draw from each counter | little-known topics get tested |
+| Rebuild from a timestamp | no running state, only signals since a time | Reset and Restore |
+| Explore slot | one card outside the profile, as a control | "Something different" |
+| Saturated test | the measured quantity can't change in that setup | 6 topics, 6 fresh slots |
+
+### Test yourself
+
+<details>
+<summary>Why `min(t, d)` rather than the average of time share and depth?</summary>
+
+The average lets one strong signal hide a missing one: a phone left open for ten minutes (t = 1, d = 0.1) would average 0.55, "read". The minimum stays at 0.1, because reading needs both.
+
+</details>
+
+<details>
+<summary>A card below the last one I opened gets no signal. Why not count it as passed over?</summary>
+
+I may never have scrolled down to it. Counting it would punish its topic for its position in the list, not for anything I chose.
+
+</details>
+
+<details>
+<summary>How does Reset work without deleting anything?</summary>
+
+The profile is rebuilt every morning from signals recorded after `readers.taste_reset_at`. Reset saves a snapshot and moves that time to now; Restore moves it back. The signals themselves stay, so restored reading counts again.
+
+</details>
+
+<details>
+<summary>The saved-weight test failed at 0.15. Why was raising the weight the wrong fix?</summary>
+
+At every weight from 0 to 0.20 the saved topic got about one fresh card out of six, because the 6-topic pool already gave each topic one card. The test couldn't see the weight at all, so a weight high enough to pass it would have been chosen by the test pool's shape, not by the feature.
+
+</details>
+
+<details>
+<summary>Why is the reader's pace personal when the streak's bars aren't?</summary>
+
+Pace is about the reader, not effort: a fast reader really does finish sooner. It's bounded (150 to 350 words a minute) and can't replace depth. A bar that adapted to the reader's history would drift down in lazy weeks, which is the gaming the design avoids.
+
+</details>
+
+## Sources
+
+- **The project:** [vineetganti/memex](https://github.com/vineetganti/memex): `docs/HOW-IT-LEARNS.md`, `pipeline/src/memex/rank/` (`engagement.py`, `taste.py`, `feed.py`, `streak.py`), `pipeline/evals/README.md` (the taste check) and the migration `supabase/migrations/20261208180000_streak.sql`, as of commit `ca43e5d`.
+- **Thompson sampling:** Russo, Van Roy, Kazerouni, Osband and Wen, [A Tutorial on Thompson Sampling](https://arxiv.org/abs/1707.02038) (2018).

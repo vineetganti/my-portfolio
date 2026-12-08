@@ -1,0 +1,277 @@
+---
+title: "Memex, part 1: from a rated web feed to a reading app, and choosing the model that grades it"
+description: "Part 1 of Building Memex, a personal iPhone app that shows 10 articles a day and learns only from how I read them. The plan went through three revisions before approval, the pipeline moved into a public repo with its history, every commit carried an email address as the author name until a rewrite, and a test on 94 rated articles chose Haiku over Sonnet to grade the pool (AUC 0.66 each)."
+date: "2026-12-08"
+section: "app-development"
+series: "building-memex"
+seriesOrder: 1
+tags: ["Memex", "Claude Code", "Expo", "Supabase", "Evals"]
+---
+
+**Memex** used to be a page on this site. A Python pipeline read about 50 engineering feeds, Claude scored each article against interests I had written into a prompt, and I rated what came out (top, good or skip) on a local page so the scores could improve. It worked, but only while I kept rating, and I didn't. Over a week I rated 94 articles and then stopped.
+
+This series is about turning that into an iPhone app that needs nothing from me except reading. Every morning it picks **10 articles**, and the only thing it learns from is what I do with them: how long I actively read and how far I scroll. No ratings, and no source lists to look after. The code is public at [github.com/vineetganti/memex](https://github.com/vineetganti/memex). It was built over 7 and 8 December 2026 with Claude Code on Windows. It runs on my iPhone through Expo Go, and the repo is written so I can carry on in Xcode on a Mac without Claude Code.
+
+![Three screens from the app on an iPhone, in the Slate and Teal theme, dark. Left, Today: Updated 14:55, No streak yet, and the first three cards, two from Paytm Engineering on infrastructure and one from Anthropic on AI agents, each with its source, 4 min and topic, a two-line summary, a save button and a reading progress bar. Middle, the Reader in Memex view: Anthropic's post How we built Claude Code auto mode, laid out in the app's colours with the site's name above the title, and a toolbar with Aa, save, share and open in Safari. Right, Settings: Slate and Teal following the phone, the daily reminder time set to 08:30, and What Memex learned, which names the topics and sources read well and the 2 articles kept in Saved, above a Reset what Memex learned button. The blue gear in a corner of each screen is Expo Go's developer button, not part of the app, and on Today it covers the Clear button](/images/app-development/building-memex/memex-from-feed-to-app/app.webp)
+
+<Callout type="note" title="TL;DR">
+
+- **The ask:** "get away from manual rating and bring in feed on a daily basis solely based on users interest in screen and scroll time on the article", confined to my own domains, with no sources to add by hand.
+- **The plan:** written in Claude Code's plan mode and revised three times before I approved it: personal use on my Claude subscription instead of the API; Clear and Reset, a colour scheme and a handover for Xcode; and a strict 10 a day, up to 3 of them back-dated.
+- **The repo:** a new public repo with the old pipeline brought in with its git history. Every commit had an email address as its author *name*, because the setup script checked the email fields and not the name fields. 📜 Rewritten with `git filter-branch`, then force-pushed by me, since Claude Code's permission check blocked the force-push.
+- **The model test:** 94 of my old ratings, regraded by Haiku and Sonnet with a prompt that never sees them. 📜 AUC 0.66 for both, unverified numbers 3% against 4%, 4.5 s against 5.3 s a call. A rule fixed before the run said Haiku, and Haiku grades the pool.
+- **What's next:** [part 2](/blog/memex-pool-and-daily-job) builds the pool and the daily job, [part 3](/blog/memex-learning-from-reading) the learning, and [part 4](/blog/memex-iphone-app-and-handover) the app and the handover.
+
+</Callout>
+
+<Callout type="info" title="Building Memex">
+
+1. **From feed to app** (this post): the plan, the public repo, the author-name fix, and choosing the grading model.
+2. [The pool and the daily job](/blog/memex-pool-and-daily-job): Postgres on Supabase, free checks before Claude, sources that look after themselves, and four runs to the first green one.
+3. [Learning from reading](/blog/memex-learning-from-reading): from time and scroll to a score, a taste profile rebuilt every morning, the 10 picks, the streak, and measuring how much a save should count.
+4. [The iPhone app and the handover](/blog/memex-iphone-app-and-handover): Expo, sign-in, the push entitlement, an update without its settings, Memex view, and guides that check themselves.
+
+</Callout>
+
+<Callout type="note" title="How this was built, and how to read the labels">
+
+Everything was built in one long Claude Code session on Windows 11, switched to Opus partway through, with the steps I ran myself in my MSYS2 terminal. The pipeline is Python 3.14, the database Postgres 17 on Supabase's free plan, the app Expo SDK 58 with React Native 0.88, and the phone an iPhone running Expo Go.
+
+- **✅ re-run:** checked again on 8 December 2026 for this post: a query, a test run or a command.
+- **📜 from the log:** what the session recorded at the time, quoted or summarised from its output.
+- **📘 code or docs:** read in the code or taken from the linked documentation, not run.
+
+The private parts are left out: my email address, the database's host and project id, keys and tokens, and paths on my PC.
+
+</Callout>
+
+## The goal: a feed that learns without being told
+
+The old page had two jobs it did badly. It needed my ratings to learn, and I'm not consistent with ratings. And it needed me to add sources, so it only ever showed what I already knew to look for. What I asked for at the start of the session:
+
+> I want it to be a curated app based on the readers taste but confined to the domains i've largely mentioned so that there's not too much fetch happening for quality information.
+
+That sentence has three requirements in it, and they pull against each other. *Curated by taste* needs a signal. *Confined to my domains* needs a gate before anything expensive happens. *Not too much fetch* means the gate has to be cheap, and the expensive step, a Claude call per article, has to be rationed.
+
+<Callout type="analogy" title="A librarian who watches, not one who asks">
+
+The old Memex was a librarian who handed me a stack every day and asked me to mark each book. The new one never asks. It notices which books I take to a chair and read to the end, which I open and put back, and which I never pick up, and tomorrow's stack of ten changes accordingly. It only shelves books from the sections I told it about, and it spends its limited budget on checking quality, not on guessing my taste.
+
+</Callout>
+
+## Setup: a plan, revised three times
+
+I asked for the plan in Claude Code's [plan mode](https://code.claude.com/docs/en/permission-modes), which "tells Claude to research and propose changes without making them". It asked four questions first (📜): who the app serves (*only me*), what Apple setup I had (*an iPhone, no paid developer account*), which Claude model should grade (*test Haiku against Sonnet first*), and what happens to the page on the website (*a landing page later*).
+
+Each time the plan came back I rejected it with a change. Those three rejections shaped the project more than anything after them:
+
+| Round | What I asked for | What it changed |
+|---|---|---|
+| 1 | "Replan with keeping the app just for my own personal use and i'll keep it as a portfolio project. Can we use the subscription -p instead of API in this case?" | Grading runs through `claude -p` on my subscription, not the API. One reader, a public repo, and a seam (`LLMBackend`) for switching to the API if it ever serves others. |
+| 2 | Clear recommendations on demand; port to a Mac for Xcode; a colour scheme like the blog's, or better; and "all the documentation written in the package as to how to work with the code from then on as a guided handover" | Clear and Reset, three colour schemes to choose from on the phone, rules for portable files from day one, and eight guides in `docs/` beside the READMEs |
+| 3 | "only 10 articles per day strictly and 3 of them need not be the latest ones and can be back dated. The entire scoring will be done just based on these 10 articles" | The 6 fresh, 3 back-dated and 1 explore slots, and a learning signal taken only from those 10 cards |
+
+The third one changed the design most. With 10 cards a day there are only about 10 signals a day. A pool-wide ranking with hundreds of candidates can learn from clicks. Here, every card has to count, so the plan scores *what happened to each card* (read to the end, skimmed, bounced, passed over), and keeps one explore card as a control. [Part 3](/blog/memex-learning-from-reading) covers how.
+
+### The shape of the system
+
+![Memex in three pieces that talk only through the database. On the left, GitHub Actions runs the daily job at 05:00 IST: collect from feeds and hubs, run two free local checks, fetch the page, grade it with one claude -p call on Haiku, at most 60 a day, then learn from yesterday's reading and pick each reader's 10 cards. In the middle, Supabase holds Postgres with pgvector: the article pool, and the reader's tables with row-level security. On the right, the iPhone app shows Today's 10 cards, opens each article from the publisher's own site in a WebView, and sends back only reading time and scroll depth every 30 seconds. New JavaScript reaches the phone through EAS Update.](/images/app-development/building-memex/memex-from-feed-to-app/system.svg)
+
+Three pieces, and none of them calls another directly:
+
+- **The daily job** runs on GitHub Actions every morning. It collects candidates, grades them, and writes each reader's 10 cards for the day.
+- **The database** is Postgres on Supabase, with [pgvector](https://github.com/pgvector/pgvector) for the article vectors and Supabase's Auth and row-level security for the reader's own tables.
+- **The app** reads the cards, opens each article from the publisher's site, and writes back what I did with it.
+
+The job writes cards in the morning; the app writes reading during the day; the next morning's job learns from it. That one-day loop is why the database is the only interface: neither side has to be running for the other to work, and if a run fails, the app keeps showing yesterday's cards.
+
+## Build: a new public repo
+
+The old pipeline lived in a `second-brain/` folder inside this site's repo, with its own history. The plan was to bring it into a new repo as `pipeline/`, history included, so `git blame` still works on the old code. I created the empty repo on GitHub myself, and ran a script in my terminal that used `git subtree split` to cut `second-brain/`'s history into a branch and `git subtree add` to put it under `pipeline/` (📜; the result is in the [repo's history](https://github.com/vineetganti/memex/commits/main): the old pipeline's commits, then "chore: start the memex repo" and "Add 'pipeline/' from commit …").
+
+The first try didn't get that far. Claude Code gave me a block of commands to paste, and three things went wrong at once (📜):
+
+- A stray bracketed-paste marker, `^[[200~`, landed at the start of the first line, so the variable meant to hold my no-reply address stayed empty. The email rewrite ran anyway and left the 7 imported commits with blank emails.
+- A `<you>` placeholder in the clone line was read by bash as "read input from a file called you".
+- Nothing stopped at the first error, so the remaining lines ran in the wrong folder.
+
+Nothing was pushed, and the damage stayed in a local scratch folder. The replacement was one script, run as one line: it stops at the first error, has no placeholders, and refuses to push if any other email address appears in the commits. Claude Code tested it first by pushing to a local stand-in for GitHub (📜: all 9 commits carried only the no-reply address, and `pipeline/` came out identical to the site's `second-brain/`).
+
+The script also replaced the commit email with GitHub's no-reply address before the first push, because the repo is public. It checked that every author and committer *email* was the no-reply one. It did not check the *names*.
+
+### The author name was an email address
+
+After the first push, Claude Code checked the remote's commit metadata and found the problem (📜): git's global `user.name` on this PC is set to my email address, not to a name. So all 11 commits carried it as the author and committer name, on a public repo, while the email fields were clean.
+
+![Before and after the commit author fix. Before: git's global user.name on this PC was an email address, so all 11 commits in the new public repo carried it as author and committer name, although the setup script had already replaced the email field with GitHub's no-reply address; the script checked emails, not names. The fix: set the repo's own user.name, rewrite the names with git filter-branch locally, with file contents byte-for-byte the same, then a force-push that Claude Code's permission check blocked, so the owner ran it with --force-with-lease. After: every commit on GitHub shows the username and the no-reply address, and every push since starts with a check of all four fields.](/images/app-development/building-memex/memex-from-feed-to-app/author-fix.svg)
+
+The fix had three steps:
+
+1. Set `user.name` in the repo's own config to my GitHub username, so new commits are right without touching the global setting.
+2. Rewrite the existing commits' names with `git filter-branch`, locally. The trees (the file contents) came out identical; only the metadata changed.
+3. Replace the history on GitHub. Claude Code's permission check blocked the force-push, which is what it should do with a command that overwrites a shared branch. I ran it myself, with a lease so it would refuse if the remote had moved since the check:
+
+```bash title="The force-push, run by me (📜; the commit id shortened)"
+git -C memex push --force-with-lease=main:0f71bba… origin main
+```
+
+Since then every push in the session started with the same check, which prints all four fields:
+
+```bash title="Before every push"
+git log --format='%an %cn %ae %ce' | sort | uniq -c
+```
+
+```text title="The output on 8 December, after the last commit of the day (✅, the account number shortened to <id>)" output
+     35 vineetganti vineetganti <id>+vineetganti@users.noreply.github.com <id>+vineetganti@users.noreply.github.com
+```
+
+One line means all 35 commits, the old pipeline's history included, carry the same four values.
+
+Rewriting history doesn't remove the old commits from GitHub straight away: they can stay reachable by their ids for a while. GitHub's guide to [removing sensitive data](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository) covers what is left and when to contact support. For an email address that is also on this site's older history, I decided that wasn't worth it, but the global `user.name` is still the thing to fix, so it can't happen again in another repo.
+
+### Renaming, and dropping the website-era parts
+
+The package was renamed from `newsletter_brief` to `memex`, and the parts that only made sense for the website went: Gmail ingestion, the Notion writer, the Gradio rating page, the digest builder, signed publishing to the site and the rating examples. 📜 All 141 tests passed before the change; the tests for the removed parts went with them, and the remaining 72 passed after it. Six dependencies were left.
+
+## Build: grading without my taste
+
+The old prompt asked Claude whether *I* would like an article. The new one asks only about the article: its domain and topics, a quality score from 1 to 5 judged on depth, originality and evidence, a category, whether it's promotional, and a two-line summary. Taste is left to the app, which learns it from reading.
+
+That split matters for cost too. A grade that doesn't depend on the reader is computed once per article and shared, so it never has to be redone when my taste changes.
+
+### Claude on a subscription, locked down
+
+Grading runs [`claude -p`](https://code.claude.com/docs/en/headless), Claude Code's non-interactive mode, with the JSON output and a JSON schema the answer must match. Articles are untrusted input, so the backend turns off everything a page could try to use:
+
+```python title="pipeline/src/memex/summarize/backend.py (shortened)"
+cmd = [
+    self.claude_bin, "-p",
+    "--output-format", "json",
+    "--json-schema", json.dumps(schema),
+    "--tools", "",  # disable every tool
+    "--no-session-persistence",
+    "--disable-slash-commands",
+    "--setting-sources", "",  # no user/project/local settings (hooks, permissions, instructions)
+    "--strict-mcp-config",  # and no MCP servers, since none are passed
+    "--system-prompt", system,
+    "--model", model,
+]
+```
+
+It also removes `ANTHROPIC_API_KEY` from the child's environment, so a key left in the shell can never bill the API by accident, and before the first call it checks `claude auth status` for a subscription sign-in. In CI there's no browser, so it uses the long-lived token that [`claude setup-token`](https://code.claude.com/docs/en/authentication) creates: "a one-year OAuth token", read from `CLAUDE_CODE_OAUTH_TOKEN`. [Part 2](/blog/memex-pool-and-daily-job) has what happened the first time that token met GitHub Actions.
+
+### Haiku or Sonnet: the test
+
+Every new article gets one grading call, and the job makes up to 60 a day on a subscription I also use for everything else. A cheaper model is worth having, if it grades as well. The test (`pipeline/evals/model_choice.py`) used the 94 articles I'd rated in the old pipeline: 23 top, 37 good and 34 skip.
+
+**The rule came first.** Before the first call, the plan fixed it: use Haiku if its AUC (how well the quality score separates good and top from skip) is within 0.05 of Sonnet's, and its share of summaries with numbers the article doesn't contain is at most 5 points worse. Fixing the rule before seeing results means the result can't bend it.
+
+The test re-fetched the articles (93 still had readable text), graded each with both models through the same function the daily job calls, and compared. 📜 186 calls in all, on 7 December:
+
+| | Haiku | Sonnet |
+|---|---|---|
+| AUC, good and top against skip | 0.66 | 0.66 |
+| AUC, top against the rest | 0.60 | 0.58 |
+| Spearman against my rating | 0.27 | 0.26 |
+| Mean quality (skip / good / top) | 2.9 / 3.4 / 3.5 | 2.6 / 3.1 / 3.2 |
+| Summaries with an unverified number | 3% | 4% |
+| Mean seconds a call | 4.5 | 5.3 |
+| Admitted to the pool (top / good / skip) | 91% / 83% / 41% | 78% / 69% / 41% |
+
+An AUC of 0.66 sounds low until you compare it with the old pipeline. Its personal relevance score, tuned to these same ratings, reached 0.65. A grade that never saw my ratings matched one built from them, which is the best evidence that quality and taste can be split.
+
+**Decision: Haiku.** Its AUC equals Sonnet's; a paired bootstrap put the difference between −0.06 and +0.06. It made fewer unverified numbers, and for the same share of skipped articles it admitted more of the ones I valued. The job pins the full id, `claude-haiku-5-5`, rather than the alias, so a new model can't change the grades silently.
+
+### The follow-up: where ai ends and systems begins
+
+The two models agreed on the domain for 78% of articles. Half of the disagreements (10 of 20) were the same kind: Haiku filed an article under *systems* and Sonnet under *ai*. One sentence went into the prompt: building, training, serving or speeding up ML models is *ai*; general software infrastructure that merely uses AI is *systems*. 📜 Haiku re-graded those 10, and its labels matched the rule on 7 instead of 4. That was a single run and Haiku varies a little between runs, so the evals README records it as a direction, not a measurement.
+
+## What the log flags as uncertain
+
+- **The AUC is modest.** 0.66 on 93 articles has a wide margin; the bootstrap range is ±0.06. It was enough to choose between two models, not to claim the grade is good.
+- **The ratings came from the old lists,** where the source was visible. Part of what they measure is which feeds I trusted.
+
+## Reproduce this yourself
+
+1. 📘 Clone [vineetganti/memex](https://github.com/vineetganti/memex) and set up the pipeline from `pipeline/` (its README has the Windows and Mac commands). The tests need no database and no Claude: `python -m pytest -q`.
+2. 📘 Sign in to Claude Code once on the machine (`claude`, then the browser sign-in). The backend refuses an API key unless you allow one.
+3. 📘 Grade one article without storing it: `memex grade URL`. It prints the domain, topics, quality and summary.
+4. 📘 The model test needs rated articles, which only the old pipeline's private database has, so it can't be re-run from the public repo. `pipeline/evals/README.md` has the commands and the full results.
+5. 📜 Before pushing anything public, print all four metadata fields with the `git log --format` command above and read every line.
+
+## Things that can trip you up
+
+| What you see | Why | What to do |
+|---|---|---|
+| An email address as the commit author's name on GitHub | git's `user.name` was set to an email | set `user.name` per repo; check names and emails before the first push |
+| `git push --force-with-lease` blocked in Claude Code | the permission check blocks overwriting a shared branch | run it yourself, with the lease pinned to the commit you checked |
+| A summary with a number the article doesn't have | models fill gaps | the pipeline's number check flags these; the test counts them per model |
+| An alias like `haiku` changing meaning later | aliases follow the newest model | pin the full model id in config, and re-run the test when you change it |
+| `claude -p` billing the API | `ANTHROPIC_API_KEY` set in the environment | remove it from the child's environment, and check the sign-in method first |
+
+## What I learned
+
+- **Write the decision rule before the experiment.** "Within 0.05 AUC and at most 5 points worse on numbers" made the choice mechanical, and it would have held if Sonnet had been clearly better.
+- **Separate what is shared from what is personal.** Quality is a property of the article, taste a property of the reader. Splitting them made grading cheaper and the learning cleaner.
+- **A safety check is only as good as the fields it reads.** The setup script was careful about emails and missed names, which held the same address.
+- **Plan mode pays for itself on a project this size.** Three rounds of "no, change this" cost minutes; the same changes after the code existed would have cost hours.
+
+## What I'd do differently
+
+- Fix the global git `user.name` before creating any public repo, not after.
+- Give setup steps as one script that stops at the first error, never as a block to paste.
+- Keep a held-out set of rated articles that no prompt change is tuned on. The ai/systems sentence was checked on the very articles that prompted it.
+- Rate more articles before stopping. Ninety-four is enough to choose between models, and too few to measure small changes.
+
+## Summary
+
+Memex went from a page that needed my ratings to a plan for an app that needs only my reading: 10 cards a day, learned from time and scroll, graded once per article by a model that never sees my taste. The public repo started with a privacy slip in its commit names, fixed with a rewrite I pushed myself. On 94 old ratings, Haiku graded as well as Sonnet, faster and with fewer invented numbers, so Haiku grades the pool. [Part 2](/blog/memex-pool-and-daily-job) builds that pool.
+
+### Concepts at a glance
+
+| Concept | In one line | Where it showed up |
+|---|---|---|
+| Plan mode | Claude researches and proposes, without editing | three revisions before any code |
+| `git subtree` | move a folder's history into another repo | `second-brain/` became `pipeline/` |
+| Commit metadata | four fields: author and committer, name and email | the email address in the name fields |
+| `--force-with-lease` | force-push only if the remote is where you last saw it | replacing the rewritten history |
+| `claude -p` | Claude Code without the interactive screen | one grading call per article |
+| AUC | the chance a random good article scores above a random skip | 0.66 for both models |
+| A rule fixed in advance | the decision written before the data | Haiku within 0.05 of Sonnet |
+
+### Test yourself
+
+<details>
+<summary>Why does the grading prompt never see the ratings, when the ratings are the only labelled data there is?</summary>
+
+Because the grade is meant to measure the article, not the reader. A reader-independent grade is computed once and shared, and it doesn't go stale when taste changes. The ratings are used to *test* the grade (the AUC), never to make it, so the test stays honest.
+
+</details>
+
+<details>
+<summary>The setup script made sure every commit had GitHub's no-reply email. How did an email address still end up on GitHub?</summary>
+
+git's global `user.name` was set to the email address, so it went into the author and committer *name* fields, which the script didn't check. `git log --format='%an %cn %ae %ce'` prints all four.
+
+</details>
+
+<details>
+<summary>Haiku and Sonnet had the same AUC. What else decided it, and in what order?</summary>
+
+The rule fixed beforehand: Haiku's AUC within 0.05 of Sonnet's (it was equal) and its unverified-number rate at most 5 points worse (it was 1 point better). Speed and admit rates were reported but weren't part of the rule.
+
+</details>
+
+<details>
+<summary>Why pin `claude-haiku-5-5` rather than the alias `haiku`?</summary>
+
+An alias resolves to the newest model of that name, so it can change without any change in the repo, and the pool's grades would drift. A pinned id changes only when someone edits the config, which is the moment to re-run the test.
+
+</details>
+
+## Sources
+
+- **The project:** [vineetganti/memex](https://github.com/vineetganti/memex), with `pipeline/evals/README.md` (the model test) and `docs/DECISIONS.md`, as of commit `ca43e5d` on 8 December 2026.
+- **Claude Code:** [permission modes and plan mode](https://code.claude.com/docs/en/permission-modes), [headless mode and `-p`](https://code.claude.com/docs/en/headless), [authentication and `claude setup-token`](https://code.claude.com/docs/en/authentication)
+- **GitHub:** [removing sensitive data from a repository](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)
+- **Postgres:** [pgvector](https://github.com/pgvector/pgvector)
